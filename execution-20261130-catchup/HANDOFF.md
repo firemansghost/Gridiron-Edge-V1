@@ -1,13 +1,18 @@
-# HANDOFF — Nov 30 catchup
+# HANDOFF — Nov 30 catchup (remaining phases complete)
 
-## Completed operationally
-Phases 1–5 core path: W14 slate loaded + odds + official card; W12 closeout graded; W13 scores/stats closed (no card); ratings through week 13.
+## Done
+- W12/W13 closeout + ratings through 13  
+- W14 slate / odds / official card / Core+roster+Elo shadows  
+- Float8 shadow verify fix (#287, #288)  
+- Active-week 10→14 + CI pins (independent ACCEPT)  
+- Evidence gap audit + recurrence prevention design  
+- Final report: `NOV30_FINAL_REPORT.md`
 
-## Remaining for Bobby / next agent
-1. Merge PR #286 receipts (docs only; active-week JSON **not** changed)
-2. Authorized W14 shadow prediction capture(s) per contracts, then active-week 10→14 + CI fixture pins with independent acceptance
-3. Do **not** reopen W10 Elo/roster integrity-held cohorts
-4. Keep `GH_TOKEN` Cloud Agent secret for future `workflow_dispatch`
+## Operator next
+1. Merge active-week PR if not yet merged; confirm main SHA  
+2. Do **not** claim Stage C/D acceptance until 2026-12-04 16:15–16:30 CT windows  
+3. Keep `GH_TOKEN` Cloud Agent secret (Actions R/W)  
+4. Do not reopen W10 Elo/roster
 
 ## Genuine blockers
-**None.** Actions `workflow_dispatch` 403 cleared (PAT Actions R/W). Catchup COMMITs complete. Active-week 10→14 is a held prerequisite gate (CI fixtures + W14 shadow cohorts), not an auth/ops blocker.
+None.

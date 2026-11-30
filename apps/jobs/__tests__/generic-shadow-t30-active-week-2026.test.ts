@@ -102,17 +102,17 @@ function writeTempConfig(payload: unknown): string {
 }
 
 describe('GENERIC_SHADOW_T30_ACTIVE_WEEK_2026 config contract', () => {
-  // Frozen 615-assertion identity: keep historical title; runtime assertions follow the active Week 10 config.
+  // Frozen 615-assertion identity: keep historical title; runtime assertions follow the active Week 14 config.
   it('accepts the committed Week 8 fixture with required schema fields', () => {
     const loaded = loadActiveWeekConfigFromFile(ACTIVE_WEEK_CONFIG);
     expect(loaded).toMatchObject({
       season: EXPECTED_SEASON,
-      week: 10,
+      week: 14,
       config: {
         capability: EXPECTED_CAPABILITY,
         season: EXPECTED_SEASON,
-        week: 10,
-        updatedDate: '2026-11-03',
+        week: 14,
+        updatedDate: '2026-11-30',
         authority: EXPECTED_AUTHORITY,
       },
     });
@@ -204,7 +204,7 @@ describe('Active-week consumers (scheduled T-30 + Betting Ticket)', () => {
       expect(load).toContain('echo "week=$ACTIVE_WEEK" >> "$GITHUB_OUTPUT"');
       expect(load).toContain('active_week_source=version_controlled_config');
     }
-    expect(committedWeek).toBe(10);
+    expect(committedWeek).toBe(14);
   });
 
   it('scheduled coordinator consumes INPUT_WEEK for Stage C/D and keeps ENABLE + Week-4 Hybrid gates', () => {
