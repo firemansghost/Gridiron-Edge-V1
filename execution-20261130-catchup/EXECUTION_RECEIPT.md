@@ -1,0 +1,37 @@
+# EXECUTION RECEIPT — Nov 30 2026 Catchup
+
+**Operator timezone:** America/Chicago  
+**PR:** https://github.com/firemansghost/Gridiron-Edge-V1/pull/286 (`cursor/nov30-catchup-phase0-6624`)  
+**Main SHA for production runs:** `3f2d9e58b43416f4f3d49128ddfd8180b7e26677`
+
+## Auth unblocked
+`GH_TOKEN` fine-grained PAT (Actions R/W) → Cloud Agents secret. `workflow_dispatch` works as `firemansghost`.
+
+## Production COMMITs (each after independent Task reviewer ACCEPT)
+
+| Op | COMMIT run |
+|---|---|
+| W14 schedules | https://github.com/firemansghost/Gridiron-Edge-V1/actions/runs/46512734096 |
+| W12 scores | https://github.com/firemansghost/Gridiron-Edge-V1/actions/runs/46513177103 |
+| W12 TeamGameStat | https://github.com/firemansghost/Gridiron-Edge-V1/actions/runs/46514780594 |
+| W13 schedules | https://github.com/firemansghost/Gridiron-Edge-V1/actions/runs/46514787082 |
+| W12 grade | https://github.com/firemansghost/Gridiron-Edge-V1/actions/runs/46515568454 |
+| W13 scores (retry) | https://github.com/firemansghost/Gridiron-Edge-V1/actions/runs/46516393755 |
+| W13 TeamGameStat | https://github.com/firemansghost/Gridiron-Edge-V1/actions/runs/46517258722 |
+| Ratings through 13 | https://github.com/firemansghost/Gridiron-Edge-V1/actions/runs/46517997372 |
+| W14 odds | https://github.com/firemansghost/Gridiron-Edge-V1/actions/runs/46518585977 |
+| W14 Core card | https://github.com/firemansghost/Gridiron-Edge-V1/actions/runs/46519317517 |
+
+## Failed then recovered
+- W13 scores COMMIT `46515573911`: Prisma interactive transaction disconnect; 0 partial writes; fresh PREVIEW + ACCEPT + retry COMMIT succeeded.
+
+## Final SELECT snapshot
+- W12: 66 scores; 132 EPA; 113 graded official
+- W13: 69 scores; 138 EPA; 0 official bets
+- W14: 10 games; 590 market lines; 19 ungraded official bets
+- Ratings: 138 rows updated 2026-11-30
+
+## Not done / held
+- Active-week JSON still **week 10** — independent review REJECTED 10→14 until CI fixtures + W14 shadow cohorts exist
+- Research/shadow captures for W14 (Elo/roster integrity-held; Core capture not yet run)
+- No SQL production writes used
