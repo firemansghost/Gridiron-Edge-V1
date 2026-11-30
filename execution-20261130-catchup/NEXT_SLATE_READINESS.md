@@ -6,7 +6,7 @@
 
 | Op | PREVIEW | COMMIT | Notes |
 |---|---|---|---|
-| Schedules | `46512094199` ACCEPT | `46512734096` | 10 FBS creates; earliest kickoff 2026-12-04 17:00 CT |
+| Schedules | `46512094199` ACCEPT; re-PREVIEW `46520027699` (post Actions R/W) | `46512734096` | 10 FBS; re-PREVIEW: 0 creates / 10 unchanged / writeSafe; COMMIT held on re-PREVIEW (already applied) |
 | Live odds | `46518003013` ACCEPT | `46518585977` | 590 MarketLine rows / 10 games |
 | Core card | `46518830217` ACCEPT | `46519317517` | 19 `official_flat_100` bets / stake 1900 |
 

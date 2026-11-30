@@ -10,4 +10,4 @@ Phases 1–5 core path: W14 slate loaded + odds + official card; W12 closeout gr
 4. Keep `GH_TOKEN` Cloud Agent secret for future `workflow_dispatch`
 
 ## Genuine blockers
-None for guarded closeout/slate/card path. Active-week advance blocked only by runbook/CI prerequisites (not by Actions auth).
+**None.** Actions `workflow_dispatch` 403 cleared (PAT Actions R/W). Catchup COMMITs complete. Active-week 10→14 is a held prerequisite gate (CI fixtures + W14 shadow cohorts), not an auth/ops blocker.

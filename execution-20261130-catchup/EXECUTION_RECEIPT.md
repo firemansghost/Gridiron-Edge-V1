@@ -7,6 +7,8 @@
 ## Auth unblocked
 `GH_TOKEN` fine-grained PAT (Actions R/W) → Cloud Agents secret. `workflow_dispatch` works as `firemansghost`.
 
+**Post-R/W retry (2026-11-30):** dispatch HTTP **204** (403 gone). Fresh W14 schedules PREVIEW run **`46520027699`** success; artifact `cfbd-schedules-2026-manual-w14-PREVIEW` (`15426966118`). COMMIT held on that re-PREVIEW (schedules already COMMITed earlier).
+
 ## Production COMMITs (each after independent Task reviewer ACCEPT)
 
 | Op | COMMIT run |
