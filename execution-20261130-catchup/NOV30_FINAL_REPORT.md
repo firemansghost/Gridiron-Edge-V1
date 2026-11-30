@@ -15,7 +15,7 @@
 | [#286](https://github.com/firemansghost/Gridiron-Edge-V1/pull/286) | Catchup receipts + project Supabase MCP | `1b35422…` |
 | [#287](https://github.com/firemansghost/Gridiron-Edge-V1/pull/287) | Shadow float8 verify gate (16×EPSILON) | `c8c6345…` |
 | [#288](https://github.com/firemansghost/Gridiron-Edge-V1/pull/288) | Widen float8 gate to 32×EPSILON | `a36742d…` |
-| Active-week 10→14 | Separate PR (this branch) | pending merge |
+| [#289](https://github.com/firemansghost/Gridiron-Edge-V1/pull/289) | Active-week 10→14 + catchup closeout docs | `ff65089…` |
 
 ### Production COMMITs (main; independent ACCEPT before each)
 | Op | COMMIT run |
@@ -65,17 +65,17 @@ Failed then recovered: W13 scores `46515573911` (Prisma disconnect, 0 partial wr
 - 10 FBS games; earliest kickoff **2026-12-04 17:00 CT**
 - Odds + 19-bet official card live
 - Shadows: Core 10/10; Elo 10/10; Roster 6/4/5/1 (feature-vector gaps legitimate)
-- Active-week 10→14: independently ACCEPTed; Stage C **16:15–16:25 CT**, Stage D from **16:30 CT** on 2026-12-04 — **not yet in-window**
+- Active-week **14** on main `ff65089…`; Stage C **16:15–16:25 CT**, Stage D from **16:30 CT** on 2026-12-04 — **not yet in-window**
 
 ## 5) Backlog
-1. Merge active-week 14 PR + verify main/prod SHA  
-2. Observe real Stage C/D windows 2026-12-04 (no early claim)  
-3. Phase A season-readiness read-only audit workflow (design in `OPERATIONS_RECURRENCE_PREVENTION.md`)  
-4. W10 Core-only authorized eval (if desired) — not Elo/roster repair  
-5. Optional: investigate roster `team_feature_vector_unavailable` for 4 W14 games
+1. Observe real Stage C/D windows 2026-12-04 (no early claim)  
+2. Phase A season-readiness read-only audit workflow (design in `OPERATIONS_RECURRENCE_PREVENTION.md`)  
+3. W10 Core-only authorized eval (if desired) — not Elo/roster repair  
+4. Optional: investigate roster `team_feature_vector_unavailable` for 4 W14 games  
+5. Optional: Vercel team grant for API prod SHA re-verify
 
 ## 6) Genuine blockers
-**None** for remaining catchup ops. Vercel prod API team grant still optional for SHA re-verify (MCP 403 without `authorize_team_access`; left alone per instructions).
+**None.**
 
 ## 7) Deadlines
 - **2026-12-04 16:15 CT** — Stage C window opens (earliest game)  
