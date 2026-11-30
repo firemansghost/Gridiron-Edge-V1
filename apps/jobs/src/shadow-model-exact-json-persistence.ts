@@ -99,7 +99,29 @@ export async function verifyExactShadowWrite(db: Db, run: PlannedShadowModelCapt
   }
 }
 
-function assertPlannedFields(stored: Record<string, unknown>, planned: object, keys: readonly string[]) {
+/**
+ * Scalar Float columns round-trip through PostgreSQL float8 (jsonb numeric → float8 →
+ * row_to_json). Exact decimal string equality is not preserved for all IEEE values.
+ * Use the same machine-epsilon gate as cfbd-team-game-stats-2026 float8RoundTripEqual.
+ * JSON payload columns remain exact via canonicalJsonString elsewhere in this module.
+ */
+export function float8RoundTripEqual(
+  a: number | null | undefined,
+  b: number | null | undefined
+): boolean {
+  if (a == null || b == null) return a === b;
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return false;
+  if (a === b) return true;
+  const scale = Math.max(1, Math.abs(a), Math.abs(b));
+  const tolerance = Number.EPSILON * 16 * scale;
+  return Math.abs(a - b) <= tolerance;
+}
+
+export function assertPlannedFields(
+  stored: Record<string, unknown>,
+  planned: object,
+  keys: readonly string[]
+) {
   for (const key of keys) {
     const expected = (planned as Record<string, unknown>)[key];
     let actual = stored[snake(key)];
@@ -107,6 +129,11 @@ function assertPlannedFields(stored: Record<string, unknown>, planned: object, k
     if (expected instanceof Date && typeof actual === 'string')
       actual = new Date(/[Zz]|[+-]\d\d:\d\d$/.test(actual) ? actual : actual + 'Z').toISOString();
     const value = expected instanceof Date ? expected.toISOString() : expected;
+    if (typeof value === 'number' && typeof actual === 'number') {
+      if (!float8RoundTripEqual(actual, value))
+        throw new Error(`stored_planned_field_mismatch:${key}`);
+      continue;
+    }
     if (canonicalJsonString(actual) !== canonicalJsonString(value))
       throw new Error(`stored_planned_field_mismatch:${key}`);
   }
