@@ -14,6 +14,9 @@ describe('shadow-model-exact-json-persistence float8 verify', () => {
     expect(float8RoundTripEqual(7.172166204211389, 7.17216620421139)).toBe(true);
     expect(float8RoundTripEqual(23.928799024927358, 23.9287990249274)).toBe(true);
     expect(float8RoundTripEqual(-0.5724953380276894, -0.572495338027689)).toBe(true);
+    // Roster edgeValue required >16×EPSILON (PG emitted ...012775 vs planned ...012774961)
+    expect(float8RoundTripEqual(-10.444187012774961, -10.444187012775)).toBe(true);
+    expect(float8RoundTripEqual(10.444187012774961, 10.444187012775)).toBe(true);
     expect(float8RoundTripEqual(null, null)).toBe(true);
     expect(float8RoundTripEqual(0.5, 0.6)).toBe(false);
   });

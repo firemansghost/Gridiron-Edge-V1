@@ -113,7 +113,9 @@ export function float8RoundTripEqual(
   if (!Number.isFinite(a) || !Number.isFinite(b)) return false;
   if (a === b) return true;
   const scale = Math.max(1, Math.abs(a), Math.abs(b));
-  const tolerance = Number.EPSILON * 16 * scale;
+  // 32×EPSILON covers observed jsonb→float8→row_to_json display drift
+  // (W14 roster edgeValue needed >16×; team-game-stats still uses 16× for its corpus).
+  const tolerance = Number.EPSILON * 32 * scale;
   return Math.abs(a - b) <= tolerance;
 }
 
