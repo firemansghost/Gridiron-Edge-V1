@@ -34,8 +34,8 @@
 | Track | Classification | Evidence |
 |---|---|---|
 | Schedules in DB | Present per PREVIEW `existingDbRowCount=66` | Run `43899396965` |
-| Official Core card | **Missing COMMIT**; PREVIEW planned 113 with `existingOfficial=0` | Run `44153121154` 2026-11-17 |
-| Baseline “113 ungraded bets” | **Disputed** | Likely confused with planned bets; no card COMMIT found after PREVIEW |
+| Official Core card | **Persisted bets exist** (113 ungraded) though sampled workflow trail lacked a post-PREVIEW COMMIT id | SELECT 2026-11-30; earlier PREVIEW `44153121154` showed planned 113 / existing 0 — write occurred afterward or via unsampled path |
+| “113 ungraded bets” | **Confirmed** | Fresh SELECT: 113 ungraded / stake 11300 — preserve; grade after scores (do not rewrite card) |
 | Scores / stats / grade | **Missing** | No W12 COMMIT in scores/stats/grade workflows |
 | Shadow / T-30 | **Missing** prospective | Active week still 10 |
 

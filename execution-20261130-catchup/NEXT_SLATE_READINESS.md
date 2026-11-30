@@ -7,7 +7,7 @@
 
 - Intended provider week: **14** (conference championships)
 - External earliest kickoff: **2026-12-04 ~17:00–18:00 America/Chicago** (CUSA Liberty vs Jacksonville State; confirm via CFBD PREVIEW)
-- DB games for W14: baseline claimed **none**; not re-SELECTed
+- DB games for W14: **0** (SELECT 2026-11-30 confirmed). Next DB future kickoff is W15 `2026-12-12 20:00` only.
 
 ## Required PREVIEW (held)
 

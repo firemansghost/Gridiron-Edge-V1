@@ -7,21 +7,21 @@
 
 | Blocker | Owner action | Unblocks |
 |---|---|---|
-| GitHub `workflow_dispatch` 403 for this agent | Bobby: grant Actions write to the agent token **or** manually dispatch PREVIEW runs and share run IDs | All Phase 1–5 PREVIEWs/COMMITs + read-only inventory audit |
-| Supabase MCP `Unrecognized client_id` | Bobby: fix MCP OAuth client **or** provide alternate SELECT-only path (dispatch `audit-2026-schedule-inventory.yml`, or bind read-only DB URL to agent env without pasting secrets in chat) | Fresh inventory vs baseline |
+| GitHub `workflow_dispatch` 403 for this agent | Bobby: grant Actions write to the agent token **or** manually dispatch PREVIEW runs and share run IDs | All Phase 1–5 PREVIEWs/COMMITs |
+| ~~Supabase MCP~~ | Cleared 2026-11-30 (`supabase-gridiron` / OAuth) | Fresh SELECT inventory done |
 | Vercel team scope | Bobby: approve `authorize_team_access` consent for `team_JO2ZAvYecko8whYCDiV7CVsX` | Prod deployment SHA re-verify |
 | Independent reviewer | Coordinator: assign a separate reviewer agent for each COMMIT | Production COMMITs |
 
 ## Priority sequence (do not reorder)
 
-### Phase 0 — Refresh (this receipt) — IN PROGRESS / PARTIAL
+### Phase 0 — Refresh (this receipt) — COMPLETE enough to proceed
 
 - [x] Repo/branch/SHA reconcile  
 - [x] Active-week + T-30 consumer confirm stuck at 10  
 - [x] Workflow COMMIT/PREVIEW trail reconcile  
-- [ ] Fresh SELECT inventory (blocked)  
-- [ ] Fresh Vercel prod fingerprint (blocked on team approve)  
-- Deliverables: `CURRENT_STATE_AUDIT.md`, this plan  
+- [x] Fresh SELECT inventory via Supabase MCP  
+- [ ] Fresh Vercel **production** fingerprint (API team grant still open; Preview READY on #286)  
+- Deliverables: `CURRENT_STATE_AUDIT.md`, this plan, `MCP_CONNECTIVITY_RECEIPT.md`  
 
 ### Phase 1 — Next slate (FIRST ops priority) — HELD on dispatch
 
@@ -42,9 +42,7 @@ Order: scores → stats → grade. Confirmations:
 - `WRITE_2026_WEEK_12_TEAM_GAME_STATS`  
 - `GRADE_2026_WEEK_12_OFFICIAL`  
 
-**Precondition dispute:** Nov 17 W12 card PREVIEW showed `existingOfficial=0` / 113 *planned*. Before grading, SELECT must prove whether 113 bets exist. If bets never COMMITed, **do not invent retrospective card**; closeout may be scores/stats only + evidence-gap note.
-
-Preserve any original bet IDs/prices/timestamps if they exist.
+**Precondition confirmed by SELECT:** 113 `official_flat_100` bets exist for W12, all ungraded, stake 11300. Preserve original bet IDs / prices / timestamps. Closeout = scores → stats → grade only (no new card).
 
 ### Phase 3 — Week 13 closeout — HELD
 
