@@ -37,3 +37,11 @@
 - Active-week JSON still **week 10** — independent review REJECTED 10→14 until CI fixtures + W14 shadow cohorts exist
 - Research/shadow captures for W14 (Elo/roster integrity-held; Core capture not yet run)
 - No SQL production writes used
+
+
+## Ops verification (remaining phases, 2026-11-30)
+All listed COMMIT runs re-checked via Actions API: **success** on main SHA `3f2d9e5…`.
+W12 settlement recorded in WEEK12_CLOSEOUT.md (113/$11300 intact; W66/L45/P2/V0; ROI −4.32%).
+W12/W13 EPA: 132/132 and 138/138 complete; 0 missing-score/EPA exceptions.
+W14 official card: 19 bets / $1900 / 19 ungraded intact.
+Independent PR #286 merge review: **ACCEPT** (agent `bc-68466639-61d0-5f05-af95-15070f85f865`).
