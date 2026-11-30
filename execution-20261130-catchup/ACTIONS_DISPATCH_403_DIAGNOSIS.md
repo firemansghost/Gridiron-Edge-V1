@@ -84,7 +84,27 @@ gh workflow run write-cfbd-schedules-2026-manual.yml -R firemansghost/Gridiron-E
 Then report run ID for **independent acceptance** before any COMMIT.  
 No SQL production writes. Same gates as brief.
 
-## 6) Status this turn
+## 6) Status — GH_TOKEN injected but still missing Actions write (2026-11-30 PM)
 
-- Diagnosis complete; PREVIEW **still blocked** until `GH_TOKEN` secret exists on a Cloud Agent that can see it.
-- Checklists ready: `PREVIEW_REVIEW_CHECKLISTS.md`
+Fresh Cloud Agent verified:
+
+| Check | Result |
+|---|---|
+| `GH_TOKEN` env | **SET** (`github_pat_…` prefix) |
+| `gh auth status` | Active account **`firemansghost (GH_TOKEN)`** (cursor `ghs_` inactive) |
+| `gh api user` | `firemansghost` |
+| Repo permissions via PAT | admin/push/pull true |
+| GET Actions workflows/runs | **200** (`X-Accepted-Github-Permissions: actions=read`) |
+| POST workflow_dispatch | **403** `Resource not accessible by personal access token` (`X-Accepted-Github-Permissions: actions=write`) |
+
+**Interpretation:** Secret injection works. The fine-grained PAT currently has **Actions: Read** (or equivalent), not **Read and write**. `workflow_dispatch` still denied.
+
+### Bobby fix (edit token — do not paste value in chat)
+
+1. GitHub → Settings → Developer settings → Fine-grained tokens → open the token used for `GH_TOKEN`
+2. Repository permissions → **Actions** → set to **Read and write** (not Read-only)
+3. Also keep **Contents: Read** (and Metadata Read)
+4. Save. If GitHub requires regenerating the token value, update Cursor Cloud Agents Secret **`GH_TOKEN`** with the new value (dashboard only)
+5. Ping this catchup agent / start a follow-up — we will retry W14 PREVIEW immediately
+
+Checklists ready: `PREVIEW_REVIEW_CHECKLISTS.md`
