@@ -27,11 +27,11 @@
 ## Failed then recovered
 - W13 scores COMMIT `46515573911`: Prisma interactive transaction disconnect; 0 partial writes; fresh PREVIEW + ACCEPT + retry COMMIT succeeded.
 
-## Final SELECT snapshot
-- W12: 66 scores; 132 EPA; 113 graded official
-- W13: 69 scores; 138 EPA; 0 official bets
-- W14: 10 games; 590 market lines; 19 ungraded official bets
-- Ratings: 138 rows updated 2026-11-30
+## Final SELECT snapshot (re-verified after Actions R/W retry)
+- W12: 66/66 scored; 132/132 EPA; 113 graded / 0 ungraded; stake 11300
+- W13: 69/69 scored; 138/138 EPA; 0 official bets
+- W14: 10 games; 590 market lines; 19 ungraded official / stake 1900; earliest kickoff 2026-12-04 17:00 CT
+- Ratings: 138 rows `v1`/`core_v1_lifecycle`; max_updated 2026-11-30 15:34 CT
 
 ## Not done / held
 - Active-week JSON still **week 10** — independent review REJECTED 10→14 until CI fixtures + W14 shadow cohorts exist
