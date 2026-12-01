@@ -29,6 +29,24 @@ on:
         required: false
         type: string
         default: 'dry_run'
+      run_mode:
+        description: 'audit (default DB readiness) | notify_smoke (GITHUB_TOKEN issue lifecycle on #300/#301)'
+        required: false
+        type: choice
+        options:
+          - audit
+          - notify_smoke
+        default: audit
+      smoke_issue_primary:
+        description: 'Primary smoke issue (notify_smoke mode)'
+        required: false
+        type: string
+        default: '301'
+      smoke_issue_secondary:
+        description: 'Secondary smoke issue (notify_smoke mode)'
+        required: false
+        type: string
+        default: '300'
   # schedule:  # DISABLED until separate enablement ACCEPT (PHASE_A_PLUS_SCHEDULE_ENABLED=false)
   #   - cron: '0 15 * * 1'   # Mon 09:00 CT ≈ 15:00 UTC (CST) — confirm DST before enablement
   #   - cron: '0 14 * * *'   # daily 08:00 CT championship — gated by cadence decision / flag
@@ -43,6 +61,7 @@ concurrency:
 
 jobs:
   audit:
+    if: ${{ inputs.run_mode != 'notify_smoke' }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
@@ -126,7 +145,7 @@ jobs:
 
   notify:
     needs: audit
-    if: always() && needs.audit.result == 'success'
+    if: always() && needs.audit.result == 'success' && inputs.run_mode != 'notify_smoke'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -206,3 +225,50 @@ jobs:
           echo "assignee target: firemansghost"
           echo "durable state: GitHub Issues identity markers"
           echo "============================================"
+
+  notify_smoke:
+    if: ${{ inputs.run_mode == 'notify_smoke' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    env:
+      PHASE_A_PLUS_SCHEDULE_ENABLED: 'false'
+      GH_TOKEN: ${{ github.token }}
+      GITHUB_TOKEN: ${{ github.token }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Actions GITHUB_TOKEN issue lifecycle smoke
+        env:
+          ISSUE_PRIMARY: ${{ inputs.smoke_issue_primary }}
+          ISSUE_SECONDARY: ${{ inputs.smoke_issue_secondary }}
+        run: |
+          set -euo pipefail
+          echo "GH_TOKEN mapped from github.token (value not printed)"
+          mkdir -p reports/ops-alerts
+          npx tsx apps/jobs/smoke-season-readiness-notify-actions.ts \
+            --mode validate_lifecycle \
+            --issue "${ISSUE_PRIMARY:-301}" \
+            --issue-secondary "${ISSUE_SECONDARY:-300}" \
+            | tee reports/ops-alerts/phase-a-plus-actions-smoke.json
+
+      - name: Upload smoke evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: phase-a-plus-actions-smoke
+          path: reports/ops-alerts/**
+          if-no-files-found: warn
