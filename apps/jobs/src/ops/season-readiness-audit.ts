@@ -363,22 +363,36 @@ export function loadAutomationReportHintsFromDisk(
       const outcome = String(
         raw.outcome ?? raw.status ?? raw.result ?? 'unknown'
       );
+      // Scheduled-cycle receipts use observedTimestamp; PLAN/COMMIT often use generatedAt.
       const observedAt =
         (typeof raw.generatedAt === 'string' && raw.generatedAt) ||
         (typeof raw.observedAt === 'string' && raw.observedAt) ||
+        (typeof raw.observedTimestamp === 'string' && raw.observedTimestamp) ||
         (typeof raw.asOf === 'string' && raw.asOf) ||
         null;
       if (!Number.isInteger(week) || !observedAt) continue;
+      const providerCalls =
+        typeof raw.providerCalls === 'number'
+          ? raw.providerCalls
+          : typeof raw.providerCallsAttempted === 'number'
+            ? raw.providerCallsAttempted
+            : undefined;
+      let mutationsInvoked: boolean | undefined =
+        typeof raw.mutationsInvoked === 'boolean'
+          ? raw.mutationsInvoked
+          : undefined;
+      if (
+        mutationsInvoked === undefined &&
+        Array.isArray(raw.mutationTargetsInvoked)
+      ) {
+        mutationsInvoked = raw.mutationTargetsInvoked.length > 0;
+      }
       hints.push({
         observedAt,
         outcome,
         activeWeek: week,
-        providerCalls:
-          typeof raw.providerCalls === 'number' ? raw.providerCalls : undefined,
-        mutationsInvoked:
-          typeof raw.mutationsInvoked === 'boolean'
-            ? raw.mutationsInvoked
-            : undefined,
+        providerCalls,
+        mutationsInvoked,
         source: path.join('reports', f),
       });
     } catch {
@@ -919,7 +933,17 @@ export async function auditSeasonReadiness(
       status: 'UNVERIFIED',
       message:
         'No Core V1 lifecycle COMMIT receipt in reports/; using updatedAt heuristic only',
-      evidence: { maxFinalWeek, lookedFor: 'reports/core-v1-lifecycle-2026-through-week-*-COMMIT.json' },
+      evidence: {
+        maxFinalWeek,
+        lookedFor: 'reports/core-v1-lifecycle-2026-through-week-*-COMMIT.json',
+        actionableLookup: {
+          workflow: 'write-core-v1-lifecycle-ratings.yml',
+          artifactNamePattern: 'core-v1-lifecycle-2026-through-w{N}-COMMIT',
+          reportMemberPattern:
+            'core-v1-lifecycle-2026-through-week-{N}-COMMIT.json',
+          note: 'Do not regenerate ratings solely to produce a new receipt; download the accepted COMMIT artifact and drop the report JSON into reports/ (or pass an equivalent receipt input).',
+        },
+      },
     });
   }
 
@@ -1285,23 +1309,32 @@ export async function auditSeasonReadiness(
   }
 
   // 5) SHA mismatch — separate check only (never folded into cohort presence)
+  // Cohort repoCommitSha values are immutable capture-source SHAs, not live
+  // production deployment health. Docs-only merges may legitimately leave an
+  // earlier runtime-equivalent SHA on Vercel (safe-skip); never treat a
+  // historical capture SHA as a "stale deployment" solely because tip advanced.
   const expectedSha = input.expectedMainSha?.trim() || null;
+  const cohortCaptureShas = allowlistRuns
+    .filter((r) => r.week === activeWeek && r.status === 'COMPLETE')
+    .map((r) => ({
+      modelDefinitionId: r.modelDefinitionId,
+      id: r.id,
+      repoCommitSha: r.repoCommitSha,
+      role: 'immutable_cohort_capture_source_sha' as const,
+    }));
   if (!expectedSha) {
     findings.push({
       id: 'sha_mismatch_unverified',
       check: 'sha_mismatch',
       status: 'UNVERIFIED',
       message:
-        'No --expected-main-sha provided; shadow capture SHAs listed for operator compare (separate from cohort presence)',
+        'No --expected-main-sha provided; listing immutable cohort capture SHAs for operator compare (not production deployment health)',
       evidence: {
-        activeWeekShadowShas: allowlistRuns
-          .filter((r) => r.week === activeWeek && r.status === 'COMPLETE')
-          .map((r) => ({
-            modelDefinitionId: r.modelDefinitionId,
-            id: r.id,
-            repoCommitSha: r.repoCommitSha,
-          })),
+        cohortCaptureShas,
+        activeWeekShadowShas: cohortCaptureShas,
         separateFrom: 'missing_research_cohorts',
+        productionDeploymentNote:
+          'Verify current main tip and Vercel/GitHub Production deployment SHA separately. Cohort capture SHAs are frozen at capture time and must not be labeled stale deployments when tip advances (including docs-only / safe-skip merges).',
       },
     });
   } else {
@@ -1318,15 +1351,19 @@ export async function auditSeasonReadiness(
       message:
         mismatches.length === 0
           ? 'Active-week COMPLETE shadow cohorts match expected main SHA'
-          : `${mismatches.length} active-week shadow cohorts were captured on a different SHA`,
+          : `${mismatches.length} active-week shadow cohorts were captured on a different SHA (immutable capture sources; compare separately from current production deploy)`,
       evidence: {
         expectedMainSha: expectedSha,
+        cohortCaptureShas,
         mismatches: mismatches.map((r) => ({
           id: r.id,
           modelDefinitionId: r.modelDefinitionId,
           repoCommitSha: r.repoCommitSha,
+          role: 'immutable_cohort_capture_source_sha' as const,
         })),
         separateFrom: 'missing_research_cohorts',
+        productionDeploymentNote:
+          'WARN means capture SHA ≠ supplied expectedMainSha. Confirm production deploy health via GitHub/Vercel Production separately; do not equate capture-source mismatch with a stale production deployment.',
       },
     });
   }
@@ -1344,7 +1381,23 @@ export async function auditSeasonReadiness(
         activeWeekStale,
         automationReportsSource: input.automationReportsSource || null,
         limitation:
-          'Pass --automation-reports or drop reports/generic-shadow-t30-automation-v1-2026-*.json into checkout',
+          'Pass --automation-reports or drop reports/generic-shadow-t30-automation-v1-2026-*.json into checkout (prefer SCHEDULED-CYCLE receipts; parse outcome/providerCalls/mutationTargets — workflow conclusion=success alone is insufficient)',
+        actionableLookup: {
+          workflow: 'run-generic-shadow-t30-automation-v1-scheduled-2026.yml',
+          artifactNamePattern:
+            'generic-shadow-t30-automation-v1-2026-w{N}-scheduled-cycle',
+          reportMemberPattern:
+            'generic-shadow-t30-automation-v1-2026-2026-week-{N}-SCHEDULED-CYCLE.json',
+          requiredFields: [
+            'outcome',
+            'week',
+            'observedTimestamp',
+            'providerCallsAttempted',
+            'mutationTargetsInvoked',
+            'closingRowsInserted',
+          ],
+          note: 'External-clock cron may succeed with 0 rows outside the 20–55m kickoff band; that silence is intentional, not a green no-op proof.',
+        },
       },
     });
   } else if (activeWeekStale) {
