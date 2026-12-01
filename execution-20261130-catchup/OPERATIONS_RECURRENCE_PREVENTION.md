@@ -9,51 +9,64 @@ Active-week JSON stuck at week **10** (updated 2026-11-03) through 2026-11-30. T
 3. Green scheduled workflows ≠ healthy ops.
 4. `workflow_dispatch` auth gaps (ghs_ / PAT Actions read-only) blocked catchup until `GH_TOKEN` Actions R/W.
 
-## Phase A — Read-only weekly audit (authorized to design/implement; no production writes)
+## Phase A — Read-only weekly audit — **IMPLEMENTED** (merge gated on independent ACCEPT)
 
 ### Deliverable
-New manual (+ optional scheduled) workflow: `audit-season-readiness-2026-manual.yml`  
-Job: `apps/jobs/audit-season-readiness-2026.ts` (SELECT + config only)
+| Path | Role |
+|---|---|
+| `apps/jobs/src/ops/season-readiness-audit.ts` | Pure audit (PASS/WARN/FAIL/MISSED/UNVERIFIED + evidence) |
+| `apps/jobs/audit-season-readiness-2026.ts` | Prisma **SELECT-only** CLI |
+| `.github/workflows/audit-season-readiness-2026-manual.yml` | `workflow_dispatch` only |
+| `apps/jobs/__tests__/season-readiness-audit.test.ts` | Unit + W11–13 stall fixture |
+| `execution-20261130-catchup/SEASON_READINESS_AUDIT_PHASE_A.md` | Operator receipt |
 
 ### Inputs
-- `season` (default 2026)
-- `as_of` (ISO timestamp; default now; interpret America/Chicago for operator receipts)
+- `season` (default 2026; must equal 2026)
+- `as_of` (ISO timestamp; default now; America/Chicago label on receipts)
+- `expected_main_sha` (optional shadow SHA compare)
 
-### Checks
-1. Active-week config week vs max week with any **future** kickoff in DB  
-2. Per week 1..N: games, finals, score completeness, TeamGameStat/EPA completeness, official bet count, graded/ungraded  
-3. Ratings fingerprint: `team_season_ratings` max `updated_at` / completed-through vs max final week  
-4. Flags:
-   - `active_week_stale` — all active-week kickoffs past  
-   - `next_slate_missing` — no DB games for next CFBD week with future kickoffs  
-   - `ungraded_official_bets` — scores final but bets ungraded  
-   - `stale_ratings` — ratings lag completed weeks  
-   - `missing_shadow_cohort` — active week has future kickoffs but zero COMPLETE shadow runs for allowlisted models  
-   - `green_noop_risk` — scheduled T-30 success while `active_week_stale` (detect via last automation report artifact if available; else note limitation)
-5. Missed capture windows: earliest kickoff within last 7d with no Stage D closing coverage (report only; never invent closings)
+### Checks (Bobby list)
+1. Active-week config week vs next week with **future** kickoffs  
+2. Per-week inventory: games, finals, scores, TeamGameStat/EPA, official bets graded/ungraded  
+3. Ratings fingerprint: `team_season_ratings` (`v1` / `core_v1_lifecycle`) max `updated_at` vs completed final week  
+4. Flags with evidence:
+   - `active_week_stale` / `active_week_mismatch` / `active_week_missing_schedules`
+   - `next_slate_missing` / `next_slate_present`
+   - `missing_scores` / `missing_team_game_stats_epa`
+   - `ungraded_official_bets` (on scored games)
+   - `stale_ratings`
+   - `missing_research_cohorts` (allowlisted COMPLETE shadows when active week has futures)
+   - `stage_cd_misses` → **MISSED** (T−30 elapsed in 7d lookback without closing coverage; report-only)
+   - `stale_markets` (≤1800s freshness on active-week futures)
+   - `integrity_held` (W10 Elo/roster HOLD ledger visible; never rewritten)
+   - `sha_mismatch` (optional `--expected-main-sha`)
+   - `green_noop_risk` (automation success while active week stale)
+5. Status vocabulary: `PASS` | `WARN` | `FAIL` | `MISSED` | `UNVERIFIED`
 
 ### Outputs
 - `reports/season-readiness-2026-<as_of>.json` + `.md`
 - Exit 0 on successful audit even when flags present (loud flags in artifact)
-- Exit ≠0 only on tool/DB errors (fail open to “unknown” rather than silent skip)
+- Exit ≠0 only on tool/DB/config errors
 
 ### Authorization boundary
 - Phase A merges with independent acceptance; **no mutations**
+- No CFBD / Odds API; no ratings/odds/bets/scores/shadow writes; no migrations
 - Notifications (Slack/issue) optional and separate — never auto-COMMIT
+- Schedule enablement is **out of scope** until after one production manual run + review
 
 ## Phase B — Human-gated playbook (separate authorization)
 Artifact lists exact PREVIEW commands for each flag. Still no auto-write.
 
-## Immediate operator rule (until Phase A ships)
+## Immediate operator rule
 Every Monday America/Chicago in-season:
-1. Run inventory SELECT / future audit workflow  
+1. Run `Audit 2026 Season Readiness (Manual, Read Only)` (or inventory SELECT)  
 2. Confirm active-week JSON matches next prospective slate  
 3. Close prior week scores/stats/grade before advancing clocks  
 4. Keep Cloud Agents `GH_TOKEN` with Actions R/W for guarded dispatch  
 5. Never treat scheduled T-30 success as proof active week is correct
 
 ## Independent acceptance plan for Phase A impl
-1. PREVIEW-equivalent dry run in CI with fixture DB or recorded SELECT mocks  
+1. PREVIEW-equivalent dry run via unit fixtures (incl. W11–13 failure mode) — no DB writes  
 2. Independent review of workflow (dispatch-only, no secrets in logs, no writes)  
 3. Merge → one manual production audit run → independent review of artifact flags vs known state  
 4. Only then optional schedule enablement
