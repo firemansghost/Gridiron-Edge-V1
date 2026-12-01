@@ -1,0 +1,83 @@
+# Phase A+ — Validate GITHUB_TOKEN issue lifecycle (comment/assign/ack/close).
+# workflow_dispatch ONLY. No schedule. No football-data mutations.
+# Prefer this over expanding PAT scopes.
+
+name: Smoke Phase A+ Notify Actions Token (Manual)
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'validate_lifecycle (default) | cleanup'
+        required: true
+        type: choice
+        options:
+          - validate_lifecycle
+          - cleanup
+        default: validate_lifecycle
+      issue_primary:
+        description: 'Primary smoke issue number (default 301)'
+        required: false
+        type: string
+        default: '301'
+      issue_secondary:
+        description: 'Secondary smoke issue number (default 300)'
+        required: false
+        type: string
+        default: '300'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: smoke-season-readiness-notify-actions
+  cancel-in-progress: false
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    env:
+      PHASE_A_PLUS_SCHEDULE_ENABLED: 'false'
+      GH_TOKEN: ${{ github.token }}
+      GITHUB_TOKEN: ${{ github.token }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run Actions-token smoke
+        env:
+          INPUT_MODE: ${{ inputs.mode }}
+          ISSUE_PRIMARY: ${{ inputs.issue_primary }}
+          ISSUE_SECONDARY: ${{ inputs.issue_secondary }}
+        run: |
+          set -euo pipefail
+          echo "PHASE_A_PLUS_SCHEDULE_ENABLED=${PHASE_A_PLUS_SCHEDULE_ENABLED}"
+          echo "GH_TOKEN mapped from github.token (value not printed)"
+          mkdir -p reports/ops-alerts
+          npx tsx apps/jobs/smoke-season-readiness-notify-actions.ts \
+            --mode "$INPUT_MODE" \
+            --issue "$ISSUE_PRIMARY" \
+            --issue-secondary "$ISSUE_SECONDARY" \
+            | tee reports/ops-alerts/phase-a-plus-actions-smoke.json
+
+      - name: Upload smoke evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: phase-a-plus-actions-smoke
+          path: reports/ops-alerts/**
+          if-no-files-found: warn

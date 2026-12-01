@@ -1,6 +1,7 @@
-# Phase A+ — Missing-run / heartbeat evaluator for season readiness audits.
+# Phase A+ — Missing-run / heartbeat evaluator + notify.
 # workflow_dispatch ONLY — schedule DISABLED (PHASE_A_PLUS_SCHEDULE_ENABLED=false).
-# Does not mutate production football data. Independent of audit finding loudest status.
+# Does not mutate production football data.
+# ChatGPT Monday oversight remains independent of this watchdog.
 
 name: Check 2026 Season Readiness Missing Run (Manual)
 
@@ -28,13 +29,21 @@ on:
           - 'true'
           - 'false'
         default: 'false'
+      active_week:
+        description: 'Optional active week number'
+        required: false
+        type: string
+        default: '14'
+      notify_mode:
+        description: 'Notify mode when missing-run shouldNotify: dry_run | deliver_github | none'
+        required: false
+        type: string
+        default: 'dry_run'
   # schedule:  # DISABLED until separate enablement ACCEPT (PHASE_A_PLUS_SCHEDULE_ENABLED=false)
   #   - cron: '0 17 * * 1'   # Mon ~11:00 CT — after Monday audit slack
-  # Narrow Stage C/D missing evidence remains on external-clock / audit pulses — not this cron.
 
 permissions:
   contents: read
-  actions: read
 
 concurrency:
   group: check-season-readiness-missing-run-2026
@@ -43,9 +52,15 @@ concurrency:
 jobs:
   missing-run:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      issues: write
     env:
       PHASE_A_PLUS_SCHEDULE_ENABLED: 'false'
+      GH_TOKEN: ${{ github.token }}
+      GITHUB_TOKEN: ${{ github.token }}
 
     steps:
       - name: Checkout repository
@@ -61,15 +76,21 @@ jobs:
         run: npm ci
 
       - name: Collect recent readiness audit runs (metadata only)
-        env:
-          GH_TOKEN: ${{ github.token }}
+        id: runs
         run: |
           set -euo pipefail
           mkdir -p reports
-          gh run list --workflow "audit-season-readiness-2026-manual.yml" --limit 20 \
+          METADATA_STATUS=ok
+          METADATA_ERROR=
+          if gh run list --workflow "audit-season-readiness-2026-manual.yml" --limit 20 \
             --json databaseId,conclusion,updatedAt,url,name,workflowName \
-            > reports/season-readiness-recent-runs.json || echo '[]' > reports/season-readiness-recent-runs.json
-          # Normalize to WorkflowRunHint shape
+            > reports/season-readiness-recent-runs.json; then
+            :
+          else
+            METADATA_STATUS=error
+            METADATA_ERROR='gh run list failed'
+            echo '[]' > reports/season-readiness-recent-runs.json
+          fi
           node -e '
             const fs=require("fs");
             const raw=JSON.parse(fs.readFileSync("reports/season-readiness-recent-runs.json","utf8"));
@@ -82,12 +103,18 @@ jobs:
             }));
             fs.writeFileSync("reports/season-readiness-run-hints.json", JSON.stringify(runs,null,2));
           '
+          echo "metadata_status=${METADATA_STATUS}" >> "$GITHUB_OUTPUT"
+          echo "metadata_error=${METADATA_ERROR}" >> "$GITHUB_OUTPUT"
 
-      - name: Evaluate missing-run
+      - name: Evaluate missing-run + notify
         env:
           INPUT_AS_OF: ${{ inputs.as_of }}
           INPUT_HAS_FUTURE: ${{ inputs.has_future_kickoffs }}
           INPUT_FRI_SAT: ${{ inputs.fri_sat_slate }}
+          INPUT_ACTIVE_WEEK: ${{ inputs.active_week }}
+          INPUT_NOTIFY_MODE: ${{ inputs.notify_mode }}
+          METADATA_STATUS: ${{ steps.runs.outputs.metadata_status }}
+          METADATA_ERROR: ${{ steps.runs.outputs.metadata_error }}
         run: |
           set -euo pipefail
           ARGS=(
@@ -95,11 +122,14 @@ jobs:
             --fri-sat-slate "$INPUT_FRI_SAT"
             --runs-json reports/season-readiness-run-hints.json
             --report-dir reports
+            --metadata-status "${METADATA_STATUS:-ok}"
+            --notify-mode "${INPUT_NOTIFY_MODE:-dry_run}"
           )
-          if [ -n "${INPUT_AS_OF:-}" ]; then
-            ARGS+=(--as-of "$INPUT_AS_OF")
-          fi
+          if [ -n "${INPUT_AS_OF:-}" ]; then ARGS+=(--as-of "$INPUT_AS_OF"); fi
+          if [ -n "${INPUT_ACTIVE_WEEK:-}" ]; then ARGS+=(--active-week "$INPUT_ACTIVE_WEEK"); fi
+          if [ -n "${METADATA_ERROR:-}" ]; then ARGS+=(--metadata-error "$METADATA_ERROR"); fi
           echo "PHASE_A_PLUS_SCHEDULE_ENABLED=${PHASE_A_PLUS_SCHEDULE_ENABLED}"
+          echo "ChatGPT Monday oversight: independent (not replaced by this watchdog)"
           npx tsx apps/jobs/check-season-readiness-missing-run.ts "${ARGS[@]}"
 
       - name: Upload missing-run artifacts
@@ -109,8 +139,10 @@ jobs:
           name: season-readiness-missing-run-manual
           path: |
             reports/season-readiness-missing-run-*.json
+            reports/season-readiness-missing-run-report-*.json
             reports/season-readiness-run-hints.json
             reports/season-readiness-recent-runs.json
+            reports/ops-alerts/**
           if-no-files-found: warn
 
       - name: Summary
@@ -120,7 +152,7 @@ jobs:
           echo "SEASON READINESS MISSING-RUN CHECK"
           echo "============================================"
           echo "PHASE_A_PLUS_SCHEDULE_ENABLED=false"
-          echo "status: ${{ job.status }}"
-          echo "mode: READ_ONLY metadata + local evaluator"
-          echo "schedule: DISABLED until enablement ACCEPT"
+          echo "notify_mode: ${{ inputs.notify_mode }}"
+          echo "token: GITHUB_TOKEN→GH_TOKEN"
+          echo "ChatGPT Monday oversight: independent"
           echo "============================================"

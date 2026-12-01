@@ -16,15 +16,18 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import {
+  DEFAULT_OPS_ASSIGNEE,
   OPS_ACK_LABEL,
   OPS_HISTORICAL_GAP_LABEL,
   OPS_ISSUE_LABEL,
+  commitSuccessfulDeliveries,
   formatAlertPlanMarkdown,
   type AlertAction,
   type AlertPlan,
   type AlertStateStore,
   type NotificationDeliveryStatus,
 } from './season-readiness-alerts';
+import { buildIssueBodyExtras } from './season-readiness-issue-state';
 
 export type NotifyTransport = 'github_issue' | 'artifact_summary' | 'stdout';
 
@@ -33,6 +36,7 @@ export interface NotifyDeliveryResult {
   ok: boolean;
   dryRun: boolean;
   actionType: AlertAction['type'];
+  fingerprint: string;
   issueIdentity: string;
   detail: string;
   githubIssueNumber?: number | null;
@@ -55,6 +59,8 @@ export interface GitHubIssueTransport {
     body: string;
     labels: string[];
     identity: string;
+    fingerprint: string;
+    assignee?: string | null;
     existingIssueNumber?: number | null;
   }): Promise<{ number: number; url: string; created: boolean }>;
   commentOnIssue(input: {
@@ -62,6 +68,14 @@ export interface GitHubIssueTransport {
     body: string;
   }): Promise<{ ok: boolean }>;
   closeIssue(input: { number: number; body?: string }): Promise<{ ok: boolean }>;
+  assignIssue?(input: {
+    number: number;
+    assignee: string;
+  }): Promise<{ ok: boolean; detail?: string }>;
+  addLabels?(input: {
+    number: number;
+    labels: string[];
+  }): Promise<{ ok: boolean; detail?: string }>;
 }
 
 export interface NotifyOptions {
@@ -73,6 +87,7 @@ export interface NotifyOptions {
   artifactUrl?: string | null;
   /** When true, write $GITHUB_STEP_SUMMARY if present */
   writeGithubStepSummary?: boolean;
+  assignee?: string | null;
 }
 
 function ensureDir(dir: string) {
@@ -134,7 +149,19 @@ function pageBody(action: AlertAction, plan: AlertPlan, opts: NotifyOptions): st
   lines.push(
     `Labels: \`${OPS_ISSUE_LABEL}\`. ACK with \`${OPS_ACK_LABEL}\`. Historical gap: \`${OPS_HISTORICAL_GAP_LABEL}\`.`
   );
+  lines.push(
+    `Route to Bobby: assign @${opts.assignee || DEFAULT_OPS_ASSIGNEE} (GitHub notification / watching).`
+  );
   lines.push('');
+  if (action.fingerprint) {
+    lines.push(
+      buildIssueBodyExtras({
+        identity: action.issueIdentity,
+        fingerprint: action.fingerprint,
+      })
+    );
+    lines.push('');
+  }
   lines.push(
     '_Phase A+ notify only — no production writes / auto-COMMIT. Phase B remains human-gated._'
   );
@@ -147,13 +174,17 @@ async function deliverGithub(
   opts: NotifyOptions,
   existingIssueNumber: number | null
 ): Promise<NotifyDeliveryResult> {
+  const base = {
+    transport: 'github_issue' as const,
+    actionType: action.type,
+    fingerprint: action.fingerprint,
+    issueIdentity: action.issueIdentity,
+  };
   if (!opts.github) {
     return {
-      transport: 'github_issue',
+      ...base,
       ok: false,
       dryRun: !!opts.dryRun,
-      actionType: action.type,
-      issueIdentity: action.issueIdentity,
       detail: 'GitHub transport not configured',
       githubIssueNumber: null,
       githubIssueUrl: null,
@@ -161,11 +192,9 @@ async function deliverGithub(
   }
   if (opts.dryRun) {
     return {
-      transport: 'github_issue',
+      ...base,
       ok: true,
       dryRun: true,
-      actionType: action.type,
-      issueIdentity: action.issueIdentity,
       detail: `dry-run would ${action.type} issue for ${action.issueIdentity}`,
       githubIssueNumber: existingIssueNumber,
       githubIssueUrl: null,
@@ -180,11 +209,9 @@ async function deliverGithub(
       });
       await opts.github.closeIssue({ number: existingIssueNumber });
       return {
-        transport: 'github_issue',
+        ...base,
         ok: true,
         dryRun: false,
-        actionType: action.type,
-        issueIdentity: action.issueIdentity,
         detail: `closed issue #${existingIssueNumber}`,
         githubIssueNumber: existingIssueNumber,
         githubIssueUrl: null,
@@ -202,11 +229,9 @@ async function deliverGithub(
         body: `🔁 ${action.type}: ${action.message}\n\nasOf: \`${plan.asOfUtc}\``,
       });
       return {
-        transport: 'github_issue',
+        ...base,
         ok: true,
         dryRun: false,
-        actionType: action.type,
-        issueIdentity: action.issueIdentity,
         detail: `commented on issue #${existingIssueNumber}`,
         githubIssueNumber: existingIssueNumber,
         githubIssueUrl: null,
@@ -214,21 +239,28 @@ async function deliverGithub(
     }
 
     if (action.type === 'page' || action.type === 'soft_page') {
+      const assignee = opts.assignee || DEFAULT_OPS_ASSIGNEE;
       const result = await opts.github.createOrUpdateIssue({
         title: pageTitle(action, plan),
         body: pageBody(action, plan, opts),
         labels: [OPS_ISSUE_LABEL],
         identity: action.issueIdentity,
+        fingerprint: action.fingerprint,
+        assignee,
         existingIssueNumber,
       });
+      if (opts.github.assignIssue) {
+        await opts.github.assignIssue({
+          number: result.number,
+          assignee,
+        });
+      }
       return {
-        transport: 'github_issue',
+        ...base,
         ok: true,
         dryRun: false,
-        actionType: action.type,
-        issueIdentity: action.issueIdentity,
         detail: result.created
-          ? `created issue #${result.number}`
+          ? `created issue #${result.number} (assignee=${assignee})`
           : `updated issue #${result.number}`,
         githubIssueNumber: result.number,
         githubIssueUrl: result.url,
@@ -236,22 +268,18 @@ async function deliverGithub(
     }
 
     return {
-      transport: 'github_issue',
+      ...base,
       ok: true,
       dryRun: false,
-      actionType: action.type,
-      issueIdentity: action.issueIdentity,
       detail: `no github issue action for type=${action.type}`,
       githubIssueNumber: existingIssueNumber,
       githubIssueUrl: null,
     };
   } catch (err) {
     return {
-      transport: 'github_issue',
+      ...base,
       ok: false,
       dryRun: false,
-      actionType: action.type,
-      issueIdentity: action.issueIdentity,
       detail: `github delivery failed: ${
         err instanceof Error ? err.message : 'unknown'
       }`,
@@ -289,7 +317,7 @@ export async function deliverAlertPlan(
   const dryRun = opts.dryRun === false && opts.github ? false : true;
   const deliveries: NotifyDeliveryResult[] = [];
   const artifactPaths: string[] = [];
-  const nextState = plan.nextState;
+  let nextState = plan.nextState;
 
   const actionable = [
     ...plan.pageable,
@@ -309,6 +337,7 @@ export async function deliverAlertPlan(
       ok: true,
       dryRun,
       actionType: action.type,
+      fingerprint: action.fingerprint,
       issueIdentity: action.issueIdentity,
       detail: action.message,
     });
@@ -324,14 +353,14 @@ export async function deliverAlertPlan(
       const gh = await deliverGithub(
         action,
         plan,
-        { ...opts, dryRun: dryRun || opts.dryRun },
+        {
+          ...opts,
+          dryRun: dryRun || opts.dryRun,
+          assignee: opts.assignee || DEFAULT_OPS_ASSIGNEE,
+        },
         existing
       );
       deliveries.push(gh);
-      if (gh.ok && gh.githubIssueNumber && nextState.open[action.fingerprint]) {
-        nextState.open[action.fingerprint].githubIssueNumber =
-          gh.githubIssueNumber;
-      }
     }
   }
 
@@ -342,6 +371,7 @@ export async function deliverAlertPlan(
       ok: true,
       dryRun,
       actionType: action.type,
+      fingerprint: action.fingerprint,
       issueIdentity: action.issueIdentity,
       detail: action.message,
     });
@@ -352,10 +382,26 @@ export async function deliverAlertPlan(
       ok: true,
       dryRun,
       actionType: 'heartbeat',
+      fingerprint: plan.heartbeat.fingerprint,
       issueIdentity: plan.heartbeat.issueIdentity,
       detail: plan.heartbeat.message,
     });
   }
+
+  // Commit success markers only for successful non-dry-run github deliveries.
+  nextState = commitSuccessfulDeliveries(
+    nextState,
+    deliveries
+      .filter((d) => d.transport === 'github_issue')
+      .map((d) => ({
+        ok: d.ok,
+        dryRun: d.dryRun,
+        actionType: d.actionType,
+        fingerprint: d.fingerprint,
+        githubIssueNumber: d.githubIssueNumber,
+      })),
+    new Date(plan.asOfUtc)
+  );
 
   ensureDir(opts.stateDir);
   const planPath = path.join(
@@ -480,7 +526,13 @@ export function createGhCliIssueTransport(input?: {
   }
 
   return {
-    async createOrUpdateIssue({ title, body, labels, existingIssueNumber }) {
+    async createOrUpdateIssue({
+      title,
+      body,
+      labels,
+      assignee,
+      existingIssueNumber,
+    }) {
       if (existingIssueNumber) {
         const bodyFile = writeTemp(body);
         try {
@@ -518,6 +570,9 @@ export function createGhCliIssueTransport(input?: {
         for (const label of labels) {
           args.push('--label', label);
         }
+        if (assignee) {
+          args.push('--assignee', assignee);
+        }
         let out: string;
         try {
           out = execFile('gh', args, {
@@ -525,9 +580,9 @@ export function createGhCliIssueTransport(input?: {
             env: process.env,
           }).trim();
         } catch (err) {
-          // Labels may be missing until an admin creates them — still page via unlabeled issue.
+          // Labels/assignee may fail — retry without them so paging still works.
           const msg = err instanceof Error ? err.message : String(err);
-          if (!/label/i.test(msg)) throw err;
+          if (!/label|assignee/i.test(msg)) throw err;
           const fallbackArgs = [
             'issue',
             'create',
@@ -592,6 +647,36 @@ export function createGhCliIssueTransport(input?: {
         env: process.env,
       });
       return { ok: true };
+    },
+    async assignIssue({ number, assignee }) {
+      try {
+        execFile(
+          'gh',
+          ['issue', 'edit', ...repoArgs, String(number), '--add-assignee', assignee],
+          { encoding: 'utf8', env: process.env }
+        );
+        return { ok: true };
+      } catch (err) {
+        return {
+          ok: false,
+          detail: err instanceof Error ? err.message : 'assign failed',
+        };
+      }
+    },
+    async addLabels({ number, labels }) {
+      try {
+        const args = ['issue', 'edit', ...repoArgs, String(number)];
+        for (const label of labels) {
+          args.push('--add-label', label);
+        }
+        execFile('gh', args, { encoding: 'utf8', env: process.env });
+        return { ok: true };
+      } catch (err) {
+        return {
+          ok: false,
+          detail: err instanceof Error ? err.message : 'label add failed',
+        };
+      }
     },
   };
 }

@@ -47,8 +47,11 @@ export interface ChicagoParts {
 }
 
 export interface KickoffGroup {
-  /** America/Chicago calendar date of the group's earliest kickoff */
+  /** America/Chicago calendar date of this kickoff slot */
   chicagoDate: string;
+  /** America/Chicago local slot key YYYY-MM-DDTHH:MM (minute precision) */
+  chicagoSlot: string;
+  /** Shared kickoff instant for this group (UTC ISO) */
   earliestKickoffUtc: string;
   kickoffsUtc: string[];
   gameIds: string[];
@@ -57,12 +60,14 @@ export interface KickoffGroup {
 export interface ExternalClockPulse {
   kind: 'pre_kickoff_pulse' | 'post_kickoff_pulse' | 'stage_c_window' | 'stage_d_open';
   chicagoDate: string;
+  chicagoSlot: string;
   earliestKickoffUtc: string;
   windowStartUtc: string;
   windowEndUtc: string;
   /** True when asOf is inside [start, end) */
   due: boolean;
   note: string;
+  gameIds: string[];
 }
 
 export interface CadenceDecision {
@@ -174,18 +179,32 @@ export function isMondayInChicago(asOf: Date): boolean {
   return partsInChicago(asOf).weekday === 'Mon';
 }
 
-export function groupKickoffsByChicagoDay(
+/**
+ * Group kickoffs by America/Chicago local minute slot.
+ * Championship weekends have multiple same-day slots (17:00, 18:00, …) —
+ * each slot gets its own external-clock Stage C/D windows (not only earliest-of-day).
+ */
+export function groupKickoffsByChicagoSlot(
   kickoffs: Array<{ gameId: string; kickoff: Date | string }>
 ): KickoffGroup[] {
-  const byDay = new Map<
+  const bySlot = new Map<
     string,
-    { kickoffsUtc: string[]; gameIds: string[]; earliest: number }
+    {
+      chicagoDate: string;
+      kickoffsUtc: string[];
+      gameIds: string[];
+      earliest: number;
+    }
   >();
   for (const row of kickoffs) {
     const d = row.kickoff instanceof Date ? row.kickoff : new Date(row.kickoff);
     if (!Number.isFinite(d.getTime())) continue;
-    const day = partsInChicago(d).calendarDate;
-    const cur = byDay.get(day) || {
+    const p = partsInChicago(d);
+    const hh = String(p.hour).padStart(2, '0');
+    const mm = String(p.minute).padStart(2, '0');
+    const slot = `${p.calendarDate}T${hh}:${mm}`;
+    const cur = bySlot.get(slot) || {
+      chicagoDate: p.calendarDate,
       kickoffsUtc: [],
       gameIds: [],
       earliest: Number.POSITIVE_INFINITY,
@@ -193,16 +212,24 @@ export function groupKickoffsByChicagoDay(
     cur.kickoffsUtc.push(d.toISOString());
     cur.gameIds.push(row.gameId);
     cur.earliest = Math.min(cur.earliest, d.getTime());
-    byDay.set(day, cur);
+    bySlot.set(slot, cur);
   }
-  return [...byDay.entries()]
+  return [...bySlot.entries()]
     .sort(([a], [b]) => a.localeCompare(b))
-    .map(([chicagoDate, g]) => ({
-      chicagoDate,
+    .map(([chicagoSlot, g]) => ({
+      chicagoDate: g.chicagoDate,
+      chicagoSlot,
       earliestKickoffUtc: new Date(g.earliest).toISOString(),
       kickoffsUtc: g.kickoffsUtc.sort(),
       gameIds: g.gameIds,
     }));
+}
+
+/** @deprecated Prefer groupKickoffsByChicagoSlot — day grouping collapses multi-slot days. */
+export function groupKickoffsByChicagoDay(
+  kickoffs: Array<{ gameId: string; kickoff: Date | string }>
+): KickoffGroup[] {
+  return groupKickoffsByChicagoSlot(kickoffs);
 }
 
 /**
@@ -219,57 +246,59 @@ export function externalClockPulsePlan(input: {
   const lead = input.preKickoffLeadMinutes ?? PRE_KICKOFF_LEAD_MINUTES;
   const graceH = input.scoreGraceHours ?? SCORE_GRACE_HOURS;
   const asOfMs = input.asOf.getTime();
-  const groups = groupKickoffsByChicagoDay(input.kickoffs);
+  const groups = groupKickoffsByChicagoSlot(input.kickoffs);
   const pulses: ExternalClockPulse[] = [];
 
   for (const g of groups) {
     const kickMs = Date.parse(g.earliestKickoffUtc);
+    const base = {
+      chicagoDate: g.chicagoDate,
+      chicagoSlot: g.chicagoSlot,
+      earliestKickoffUtc: g.earliestKickoffUtc,
+      gameIds: [...g.gameIds],
+    };
     const preStart = kickMs - lead * 60_000;
     const preEnd = kickMs - STAGE_C_OPEN_MINUTES * 60_000;
     pulses.push({
+      ...base,
       kind: 'pre_kickoff_pulse',
-      chicagoDate: g.chicagoDate,
-      earliestKickoffUtc: g.earliestKickoffUtc,
       windowStartUtc: new Date(preStart).toISOString(),
       windowEndUtc: new Date(preEnd).toISOString(),
       due: asOfMs >= preStart && asOfMs < preEnd,
-      note: `T-${lead}m → Stage C open (T-${STAGE_C_OPEN_MINUTES}m); external clock`,
+      note: `slot ${g.chicagoSlot}: T-${lead}m → Stage C open (T-${STAGE_C_OPEN_MINUTES}m); external clock`,
     });
 
     const stageCStart = kickMs - STAGE_C_OPEN_MINUTES * 60_000;
     const stageCEnd = kickMs - STAGE_C_CLOSE_MINUTES * 60_000;
     pulses.push({
+      ...base,
       kind: 'stage_c_window',
-      chicagoDate: g.chicagoDate,
-      earliestKickoffUtc: g.earliestKickoffUtc,
       windowStartUtc: new Date(stageCStart).toISOString(),
       windowEndUtc: new Date(stageCEnd).toISOString(),
       due: asOfMs >= stageCStart && asOfMs < stageCEnd,
-      note: `Stage C capture window T-${STAGE_C_OPEN_MINUTES}→T-${STAGE_C_CLOSE_MINUTES}m; never invent closings`,
+      note: `slot ${g.chicagoSlot}: Stage C T-${STAGE_C_OPEN_MINUTES}→T-${STAGE_C_CLOSE_MINUTES}m; never invent closings`,
     });
 
     const stageDOpen = kickMs - STAGE_D_MINUTES * 60_000;
     const stageDEnd = kickMs;
     pulses.push({
+      ...base,
       kind: 'stage_d_open',
-      chicagoDate: g.chicagoDate,
-      earliestKickoffUtc: g.earliestKickoffUtc,
       windowStartUtc: new Date(stageDOpen).toISOString(),
       windowEndUtc: new Date(stageDEnd).toISOString(),
       due: asOfMs >= stageDOpen && asOfMs < stageDEnd,
-      note: `Stage D open from T-${STAGE_D_MINUTES}m; external clock`,
+      note: `slot ${g.chicagoSlot}: Stage D open from T-${STAGE_D_MINUTES}m; external clock`,
     });
 
     const postStart = kickMs + graceH * 3_600_000;
     const postEnd = postStart + 2 * 3_600_000; // 2h observation band after grace
     pulses.push({
+      ...base,
       kind: 'post_kickoff_pulse',
-      chicagoDate: g.chicagoDate,
-      earliestKickoffUtc: g.earliestKickoffUtc,
       windowStartUtc: new Date(postStart).toISOString(),
       windowEndUtc: new Date(postEnd).toISOString(),
       due: asOfMs >= postStart && asOfMs < postEnd,
-      note: `T+${graceH}h score-grace → FAIL transition visibility; external clock`,
+      note: `slot ${g.chicagoSlot}: T+${graceH}h score-grace → FAIL transition visibility; external clock`,
     });
   }
 
@@ -288,7 +317,7 @@ export function decideCadence(input: {
   kickoffs?: Array<{ gameId: string; kickoff: Date | string }>;
 }): CadenceDecision {
   const kickoffs = input.kickoffs || [];
-  const groups = groupKickoffsByChicagoDay(kickoffs);
+  const groups = groupKickoffsByChicagoSlot(kickoffs);
   const pulses = externalClockPulsePlan({ asOf: input.asOf, kickoffs });
   const inSeason = input.hasFutureKickoffsInActiveWeek;
   const bowlOk =

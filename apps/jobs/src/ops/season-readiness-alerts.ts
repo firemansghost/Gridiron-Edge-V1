@@ -23,6 +23,32 @@ export const ESCALATION_36H_MS = 36 * 60 * 60 * 1000;
 export const OPS_ISSUE_LABEL = 'ops-season-readiness' as const;
 export const OPS_ACK_LABEL = 'ops-ack' as const;
 export const OPS_HISTORICAL_GAP_LABEL = 'ops-historical-gap' as const;
+/** Embedded in issue bodies for durable cross-run identity (preferred over ephemeral artifacts). */
+export const ISSUE_IDENTITY_MARKER_PREFIX =
+  '<!-- season-readiness-identity:' as const;
+export const DEFAULT_OPS_ASSIGNEE = 'firemansghost' as const;
+
+export function identityMarker(identity: string): string {
+  return `${ISSUE_IDENTITY_MARKER_PREFIX} ${identity} -->`;
+}
+
+export function parseIdentityMarker(body: string): string | null {
+  const m = body.match(
+    /<!--\s*season-readiness-identity:\s*([^\s]+)\s*-->/i
+  );
+  return m ? m[1] : null;
+}
+
+export function parseFingerprintMarker(body: string): string | null {
+  const m = body.match(
+    /<!--\s*season-readiness-fingerprint:\s*([^\s]+)\s*-->/i
+  );
+  return m ? m[1] : null;
+}
+
+export function fingerprintMarker(fingerprint: string): string {
+  return `<!-- season-readiness-fingerprint: ${fingerprint} -->`;
+}
 
 export type NotifyClass =
   | 'PAGE'
@@ -360,10 +386,10 @@ export function planAlerts(input: {
           message: finding.message,
           issueIdentity: identity,
         });
-        record.lastPagedAt = asOf.toISOString();
+        // lastPagedAt advances ONLY after successful notification delivery
       }
 
-      // Escalation only when not ACK'd
+      // Escalation only when not ACK'd. Timestamps commit only after delivery success.
       if (!record.acknowledgedAt && (cls === 'PAGE' || cls === 'SOFT_PAGE')) {
         if (openMs >= ESCALATION_36H_MS && !record.escalated36hAt) {
           escalations.push({
@@ -374,7 +400,6 @@ export function planAlerts(input: {
             message: `36h escalation: ${finding.id} still open`,
             issueIdentity: identity,
           });
-          record.escalated36hAt = asOf.toISOString();
         } else if (openMs >= ESCALATION_12H_MS && !record.escalated12hAt) {
           escalations.push({
             type: 'escalate_12h',
@@ -384,7 +409,6 @@ export function planAlerts(input: {
             message: `12h escalation: ${finding.id} still open without ACK`,
             issueIdentity: identity,
           });
-          record.escalated12hAt = asOf.toISOString();
         }
       }
     } else if (cls === 'DIGEST') {
@@ -398,9 +422,6 @@ export function planAlerts(input: {
         message: finding.message,
         issueIdentity: identity,
       });
-      if (sampleCount >= 2 && !withinDedupe) {
-        record.lastPagedAt = asOf.toISOString();
-      }
     }
 
     nextState.open[fp.key] = record;
@@ -476,6 +497,83 @@ export function planAlerts(input: {
     nextState,
     summaryLines,
   };
+}
+
+/**
+ * Apply successful delivery side-effects to nextState.
+ * Failed deliveries must NOT advance lastPagedAt / escalation markers.
+ */
+export function commitSuccessfulDeliveries(
+  state: AlertStateStore,
+  deliveries: Array<{
+    ok: boolean;
+    dryRun: boolean;
+    actionType: string;
+    fingerprint: string;
+    githubIssueNumber?: number | null;
+  }>,
+  asOf: Date
+): AlertStateStore {
+  const next: AlertStateStore = {
+    ...state,
+    updatedAt: asOf.toISOString(),
+    open: { ...state.open },
+  };
+  for (const d of deliveries) {
+    if (!d.ok || d.dryRun || !d.fingerprint) continue;
+    if (d.actionType === 'recovery') {
+      delete next.open[d.fingerprint];
+      continue;
+    }
+    if (!next.open[d.fingerprint]) continue;
+    const rec = { ...next.open[d.fingerprint] };
+    if (d.githubIssueNumber) rec.githubIssueNumber = d.githubIssueNumber;
+    if (
+      d.actionType === 'page' ||
+      d.actionType === 'soft_page' ||
+      d.actionType === 'dedupe_update'
+    ) {
+      rec.lastPagedAt = asOf.toISOString();
+    }
+    if (d.actionType === 'escalate_12h') {
+      rec.escalated12hAt = asOf.toISOString();
+      rec.lastPagedAt = asOf.toISOString();
+    }
+    if (d.actionType === 'escalate_36h') {
+      rec.escalated36hAt = asOf.toISOString();
+      rec.lastPagedAt = asOf.toISOString();
+    }
+    next.open[d.fingerprint] = rec;
+  }
+  return next;
+}
+
+/** Safe load of local state file; corrupt JSON → null + visible reason. */
+export function tryLoadAlertStateJson(
+  raw: string
+): { state: AlertStateStore | null; corrupt: boolean; reason?: string } {
+  try {
+    const parsed = JSON.parse(raw) as AlertStateStore;
+    if (
+      !parsed ||
+      typeof parsed !== 'object' ||
+      parsed.schemaVersion !== ALERT_STATE_SCHEMA_VERSION ||
+      typeof parsed.open !== 'object'
+    ) {
+      return {
+        state: null,
+        corrupt: true,
+        reason: 'schema/open missing or mismatched',
+      };
+    }
+    return { state: parsed, corrupt: false };
+  } catch (err) {
+    return {
+      state: null,
+      corrupt: true,
+      reason: err instanceof Error ? err.message : 'invalid JSON',
+    };
+  }
 }
 
 export function acknowledgeHistoricalGap(

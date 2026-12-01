@@ -2,25 +2,27 @@
 /**
  * Phase A+ — Build + deliver season readiness alert plan from an audit JSON.
  *
- * Usage:
- *   npx tsx apps/jobs/notify-season-readiness-alerts.ts \
- *     --report reports/season-readiness-2026-....json \
- *     --state-dir reports/ops-alerts \
- *     [--dry-run|--deliver-github] [--allow-heartbeat]
+ * Prefers durable GitHub Issues state (hydrate) over ephemeral local artifacts.
+ * Maps Actions GITHUB_TOKEN via GH_TOKEN env (do not expand PAT scopes).
  *
- * Never mutates football data. Delivery failure exits 0 with deliveryStatus=FAILED
- * so the parent audit job can stay green while notify failure stays loud in artifacts.
+ * Delivery failure exits 0 with deliveryStatus=FAILED so audit can stay green.
  */
 
 import * as fs from 'fs';
 import * as path from 'path';
 import type { SeasonReadinessAuditReport } from './src/ops/season-readiness-audit';
-import { planAlerts } from './src/ops/season-readiness-alerts';
+import {
+  DEFAULT_OPS_ASSIGNEE,
+  planAlerts,
+} from './src/ops/season-readiness-alerts';
 import {
   createGhCliIssueTransport,
   deliverAlertPlan,
-  loadAlertState,
 } from './src/ops/season-readiness-notify';
+import {
+  createGhIssueStateHydrator,
+  hydrateAlertState,
+} from './src/ops/season-readiness-issue-state';
 
 function parseArgs(argv: string[]) {
   let report: string | null = null;
@@ -32,6 +34,13 @@ function parseArgs(argv: string[]) {
   let artifactUrl: string | null = null;
   let missingRun = false;
   let offseasonPause = false;
+  let assignee: string = DEFAULT_OPS_ASSIGNEE;
+  let auditExecutionStatus:
+    | 'SUCCESS'
+    | 'FAILED'
+    | 'MISSING'
+    | 'SKIPPED_OFFSEASON' = 'SUCCESS';
+  let hydrateIssues = true;
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     const next = argv[i + 1];
@@ -58,6 +67,14 @@ function parseArgs(argv: string[]) {
       missingRun = true;
     } else if (a === '--offseason-pause') {
       offseasonPause = true;
+    } else if (a === '--assignee' && next) {
+      assignee = next;
+      i += 1;
+    } else if (a === '--audit-execution-status' && next) {
+      auditExecutionStatus = next as typeof auditExecutionStatus;
+      i += 1;
+    } else if (a === '--no-hydrate-issues') {
+      hydrateIssues = false;
     }
   }
   return {
@@ -70,12 +87,23 @@ function parseArgs(argv: string[]) {
     artifactUrl,
     missingRun,
     offseasonPause,
+    assignee,
+    auditExecutionStatus,
+    hydrateIssues,
   };
+}
+
+/** Ensure Actions GITHUB_TOKEN is visible to `gh` as GH_TOKEN when needed. */
+export function ensureGhTokenFromGithubToken(): void {
+  if (!process.env.GH_TOKEN && process.env.GITHUB_TOKEN) {
+    process.env.GH_TOKEN = process.env.GITHUB_TOKEN;
+  }
 }
 
 export async function runNotifySeasonReadinessAlerts(options?: {
   argv?: string[];
 }): Promise<{ exitCode: number; deliveryStatus?: string }> {
+  ensureGhTokenFromGithubToken();
   const args = parseArgs(options?.argv || process.argv.slice(2));
   if (!args.report) {
     console.error('[season-readiness-notify] --report is required');
@@ -97,30 +125,51 @@ export async function runNotifySeasonReadinessAlerts(options?: {
     return { exitCode: 1 };
   }
 
-  const priorState = loadAlertState(path.resolve(args.stateDir));
+  const stateDir = path.resolve(args.stateDir);
+  fs.mkdirSync(stateDir, { recursive: true });
+  const localPath = path.join(stateDir, 'season-readiness-alert-state.json');
+  const localRaw = fs.existsSync(localPath)
+    ? fs.readFileSync(localPath, 'utf8')
+    : null;
+
+  const hydrator =
+    args.hydrateIssues && (args.deliverGithub || process.env.GH_TOKEN)
+      ? createGhIssueStateHydrator()
+      : null;
+  const hydrated = await hydrateAlertState({
+    localStateRaw: localRaw,
+    hydrator,
+  });
+  for (const w of hydrated.warnings) {
+    console.warn(`[season-readiness-notify] ${w}`);
+  }
+  console.log(
+    `[season-readiness-notify] stateSource=${hydrated.source} issues=${hydrated.issueCount} corruptLocal=${hydrated.corruptLocal}`
+  );
+
   const plan = planAlerts({
     report,
-    priorState,
+    priorState: hydrated.state,
     allowHeartbeat: args.allowHeartbeat,
     missingRun: args.missingRun,
     offseasonPause: args.offseasonPause,
-    auditExecutionStatus: 'SUCCESS',
+    auditExecutionStatus: args.auditExecutionStatus,
   });
 
   const result = await deliverAlertPlan({
     plan,
-    stateDir: path.resolve(args.stateDir),
+    stateDir,
     dryRun: args.dryRun || !args.deliverGithub,
     github: args.deliverGithub ? createGhCliIssueTransport() : null,
     runUrl: args.runUrl,
     artifactUrl: args.artifactUrl,
     writeGithubStepSummary: true,
+    assignee: args.assignee,
   });
 
   console.log(
     `[season-readiness-notify] deliveryStatus=${result.deliveryStatus} artifacts=${result.artifactPaths.length}`
   );
-  // Tool/config errors → exit 1. Delivery failure → exit 0 (loud in artifact).
   return { exitCode: 0, deliveryStatus: result.deliveryStatus };
 }
 

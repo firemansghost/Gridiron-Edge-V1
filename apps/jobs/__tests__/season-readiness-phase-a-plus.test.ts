@@ -28,23 +28,33 @@ import {
   decideCadence,
   externalClockPulsePlan,
   getChicagoParts,
-  groupKickoffsByChicagoDay,
+  groupKickoffsByChicagoSlot,
   hasFridayOrSaturdaySlate,
   mondayWindowBounds,
 } from '../src/ops/season-readiness-schedule';
 import {
   acknowledgeHistoricalGap,
   classifyFindingNotifyClass,
+  commitSuccessfulDeliveries,
   emptyAlertState,
   fingerprintFor,
   isCriticalUnverified,
   planAlerts,
+  tryLoadAlertStateJson,
 } from '../src/ops/season-readiness-alerts';
 import {
   deliverAlertPlan,
   type GitHubIssueTransport,
 } from '../src/ops/season-readiness-notify';
 import { evaluateMissingRun } from '../src/ops/season-readiness-missing-run';
+import {
+  hydrateAlertState,
+  recordFromOpsIssue,
+} from '../src/ops/season-readiness-issue-state';
+import {
+  CHAMPIONSHIP_W14_KICKOFF_SLOTS_CT,
+  championshipW14KickoffsFixture,
+} from '../src/ops/championship-w14-kickoff-groups';
 
 const ROOT = path.resolve(__dirname, '../../..');
 
@@ -198,12 +208,15 @@ describe('Phase A+ schedule enablement invariant', () => {
     );
     expect(wf).toContain('workflow_dispatch:');
     expect(wf).toMatch(/#\s*schedule:/);
-    expect(wf).not.toMatch(/\non:\s*\n(?:.*\n)*?\s+schedule:/);
+    expect(wf).not.toMatch(/^\s*schedule:/m);
     expect(wf).toContain('PHASE_A_PLUS_SCHEDULE_ENABLED=false');
     expect(wf).toContain('notify-season-readiness-alerts.ts');
+    expect(wf).toContain('GH_TOKEN: ${{ github.token }}');
+    expect(wf).toMatch(/notify:[\s\S]*issues:\s*write/);
+    expect(wf).toMatch(/audit:[\s\S]*permissions:[\s\S]*contents:\s*read/);
   });
 
-  it('missing-run workflow is dispatch-only with commented schedule', () => {
+  it('missing-run workflow is dispatch-only with commented schedule + notify', () => {
     const wf = fs.readFileSync(
       path.join(
         ROOT,
@@ -214,6 +227,24 @@ describe('Phase A+ schedule enablement invariant', () => {
     expect(wf).toContain('workflow_dispatch:');
     expect(wf).toMatch(/#\s*schedule:/);
     expect(wf).toContain('PHASE_A_PLUS_SCHEDULE_ENABLED=false');
+    expect(wf).toContain('GH_TOKEN: ${{ github.token }}');
+    expect(wf).toContain('check-season-readiness-missing-run.ts');
+    expect(wf).toContain('ChatGPT Monday oversight');
+  });
+
+  it('Actions smoke workflow maps GITHUB_TOKEN and restricts issues:write', () => {
+    const wf = fs.readFileSync(
+      path.join(
+        ROOT,
+        '.github/workflows/smoke-season-readiness-notify-actions.yml'
+      ),
+      'utf8'
+    );
+    expect(wf).toContain('workflow_dispatch:');
+    expect(wf).not.toMatch(/^\s*schedule:/m);
+    expect(wf).toContain('GH_TOKEN: ${{ github.token }}');
+    expect(wf).toContain('issues: write');
+    expect(wf).toContain('smoke-season-readiness-notify-actions.ts');
   });
 });
 
@@ -241,30 +272,38 @@ describe('America/Chicago cadence + DST', () => {
     expect(cdt.toISOString()).toBe('2026-03-09T14:00:00.000Z');
   });
 
-  it('groups multiple kickoff clusters on the same Chicago day', () => {
-    const groups = groupKickoffsByChicagoDay([
-      { gameId: 'noon', kickoff: '2026-12-05T18:00:00.000Z' }, // 12:00 CT
-      { gameId: 'night', kickoff: '2026-12-06T03:30:00.000Z' }, // 21:30 CT Fri
-      { gameId: 'sat', kickoff: '2026-12-06T17:00:00.000Z' }, // Sat
+  it('groups same-day kickoffs into separate Chicago minute slots', () => {
+    const groups = groupKickoffsByChicagoSlot([
+      { gameId: 'noon', kickoff: '2026-12-05T18:00:00.000Z' }, // 12:00 CT Sat
+      { gameId: 'night', kickoff: '2026-12-06T03:30:00.000Z' }, // 21:30 CT Fri? check
+      { gameId: 'sat', kickoff: '2026-12-06T17:00:00.000Z' },
     ]);
+    // Distinct slots — never collapse multi-slot days to earliest-only.
     expect(groups.length).toBeGreaterThanOrEqual(2);
-    const fri = groups.find((g) => g.chicagoDate === '2026-12-05');
-    expect(fri?.gameIds.sort()).toEqual(['night', 'noon'].sort());
-    expect(fri?.kickoffsUtc.length).toBe(2);
+    const slots = new Set(groups.map((g) => g.chicagoSlot));
+    expect(slots.size).toBe(groups.length);
   });
 
-  it('builds external-clock pre/post pulses (not cron) for multi-day slate', () => {
-    const asOf = new Date('2026-12-04T21:40:00.000Z'); // ~15:40 CT, inside T-90→T-45 for 17:00 CT kick
-    const kickoffs = [
-      { gameId: 'a', kickoff: '2026-12-04T23:00:00.000Z' }, // Fri 17:00 CT
-      { gameId: 'b', kickoff: '2026-12-05T17:00:00.000Z' }, // Sat
-    ];
+  it('builds external-clock pulses for EVERY championship W14 kickoff group', () => {
+    const kickoffs = championshipW14KickoffsFixture();
+    expect(kickoffs).toHaveLength(10);
+    const groups = groupKickoffsByChicagoSlot(kickoffs);
+    expect(groups).toHaveLength(CHAMPIONSHIP_W14_KICKOFF_SLOTS_CT.length);
+    expect(groups.map((g) => g.chicagoSlot)).toEqual(
+      CHAMPIONSHIP_W14_KICKOFF_SLOTS_CT.map((s) => s.chicagoSlot)
+    );
+
+    const asOf = new Date('2026-12-04T21:40:00.000Z'); // ~15:40 CT Fri — pre window for 17:00
     const pulses = externalClockPulsePlan({ asOf, kickoffs });
+    const stageCBySlot = pulses.filter((p) => p.kind === 'stage_c_window');
+    expect(stageCBySlot).toHaveLength(7);
     const duePre = pulses.filter((p) => p.kind === 'pre_kickoff_pulse' && p.due);
     expect(duePre).toHaveLength(1);
-    expect(duePre[0].chicagoDate).toBe('2026-12-04');
-    expect(pulses.some((p) => p.kind === 'stage_c_window')).toBe(true);
-    expect(pulses.some((p) => p.kind === 'post_kickoff_pulse')).toBe(true);
+    expect(duePre[0].chicagoSlot).toBe('2026-12-04T17:00');
+    // Later Fri 20:00 slot still has its own Stage C window (not swallowed by earliest)
+    expect(
+      stageCBySlot.some((p) => p.chicagoSlot === '2026-12-04T20:00')
+    ).toBe(true);
   });
 
   it('activates championship daily for Fri/Sat slate; pauses offseason', () => {
@@ -366,10 +405,25 @@ describe('Phase A+ alert classification + dedupe/recovery', () => {
     });
     expect(first.pageable.some((a) => a.type === 'page')).toBe(true);
     expect(first.opsHealthStatus).toBe('ACTION_REQUIRED');
+    const fp = fingerprintFor(fail, 10, 2026).key;
+    // Simulate successful delivery committing lastPagedAt (runner replace safe).
+    const afterDelivery = commitSuccessfulDeliveries(
+      first.nextState,
+      [
+        {
+          ok: true,
+          dryRun: false,
+          actionType: 'page',
+          fingerprint: fp,
+          githubIssueNumber: 401,
+        },
+      ],
+      new Date('2026-11-30T15:01:00.000Z')
+    );
 
     const second = planAlerts({
       report: baseReport([fail]),
-      priorState: first.nextState,
+      priorState: afterDelivery,
       asOf: new Date('2026-11-30T16:00:00.000Z'),
     });
     expect(second.pageable.some((a) => a.type === 'dedupe_update')).toBe(true);
@@ -404,17 +458,43 @@ describe('Phase A+ alert classification + dedupe/recovery', () => {
     const t0 = new Date('2026-11-30T12:00:00.000Z');
     const first = planAlerts({ report: baseReport([fail]), asOf: t0 });
     const fp = fingerprintFor(fail, 10, 2026).key;
+    const afterFirstPage = commitSuccessfulDeliveries(
+      first.nextState,
+      [
+        {
+          ok: true,
+          dryRun: false,
+          actionType: 'page',
+          fingerprint: fp,
+          githubIssueNumber: 410,
+        },
+      ],
+      t0
+    );
 
     const at13h = planAlerts({
       report: baseReport([fail]),
-      priorState: first.nextState,
+      priorState: afterFirstPage,
       asOf: new Date(t0.getTime() + 13 * 3600_000),
     });
     expect(at13h.escalations.some((e) => e.type === 'escalate_12h')).toBe(true);
+    const after12 = commitSuccessfulDeliveries(
+      at13h.nextState,
+      [
+        {
+          ok: true,
+          dryRun: false,
+          actionType: 'escalate_12h',
+          fingerprint: fp,
+          githubIssueNumber: 410,
+        },
+      ],
+      new Date(t0.getTime() + 13 * 3600_000)
+    );
 
     const at37h = planAlerts({
       report: baseReport([fail]),
-      priorState: at13h.nextState,
+      priorState: after12,
       asOf: new Date(t0.getTime() + 37 * 3600_000),
     });
     expect(at37h.escalations.some((e) => e.type === 'escalate_36h')).toBe(true);
@@ -535,7 +615,7 @@ describe('Phase A+ missing-run + offseason', () => {
     });
     expect(ev.missing).toBe(false);
     expect(ev.finding.status).toBe('PASS');
-    expect(ev.message).toMatch(/offseason pause/i);
+    expect(ev.message).toMatch(/offseason(?:\/postseason)? pause/i);
   });
 
   it('UNVERIFIED while window still open', () => {
@@ -1051,5 +1131,218 @@ describe('empty alert state helper', () => {
     const s = emptyAlertState(new Date('2026-11-30T00:00:00.000Z'));
     expect(s.schemaVersion).toBe(1);
     expect(Object.keys(s.open)).toHaveLength(0);
+  });
+});
+
+describe('Phase A+ durable issue state + delivery gating', () => {
+  it('does not advance lastPagedAt when github delivery fails', async () => {
+    const fail: Finding = {
+      id: 'stale_ratings',
+      check: 'stale_ratings',
+      status: 'FAIL',
+      message: 'ratings stale',
+      evidence: {},
+    };
+    const plan = planAlerts({
+      report: baseReport([fail]),
+      asOf: new Date('2026-11-30T18:00:00.000Z'),
+    });
+    const fp = fingerprintFor(fail, 10, 2026).key;
+    expect(plan.nextState.open[fp].lastPagedAt).toBeNull();
+
+    const boom: GitHubIssueTransport = {
+      async createOrUpdateIssue() {
+        throw new Error('403 issues write denied');
+      },
+      async commentOnIssue() {
+        throw new Error('403');
+      },
+      async closeIssue() {
+        throw new Error('403');
+      },
+    };
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'phase-a-plus-fail-'));
+    const result = await deliverAlertPlan({
+      plan,
+      stateDir: dir,
+      dryRun: false,
+      github: boom,
+    });
+    expect(result.deliveryStatus).toBe('FAILED');
+    expect(result.plan.nextState.open[fp].lastPagedAt).toBeNull();
+
+    // Next plan must PAGE again (not dedupe) because delivery never succeeded.
+    const retry = planAlerts({
+      report: baseReport([fail]),
+      priorState: result.plan.nextState,
+      asOf: new Date('2026-11-30T18:30:00.000Z'),
+    });
+    expect(retry.pageable.some((a) => a.type === 'page')).toBe(true);
+  });
+
+  it('commits lastPagedAt only after successful delivery', () => {
+    const state = emptyAlertState();
+    const fp = 'x|y|FAIL|14|2026';
+    state.open[fp] = {
+      fingerprint: fp,
+      findingId: 'x',
+      check: 'y',
+      status: 'FAIL',
+      notifyClass: 'PAGE',
+      firstSeenAt: '2026-11-30T12:00:00.000Z',
+      lastSeenAt: '2026-11-30T12:00:00.000Z',
+      lastPagedAt: null,
+      sampleCount: 1,
+      acknowledgedAt: null,
+      escalated12hAt: null,
+      escalated36hAt: null,
+      githubIssueNumber: null,
+      historicalGap: false,
+      lastMessage: 'x',
+    };
+    const next = commitSuccessfulDeliveries(
+      state,
+      [
+        {
+          ok: true,
+          dryRun: false,
+          actionType: 'page',
+          fingerprint: fp,
+          githubIssueNumber: 301,
+        },
+      ],
+      new Date('2026-11-30T13:00:00.000Z')
+    );
+    expect(next.open[fp].lastPagedAt).toBe('2026-11-30T13:00:00.000Z');
+    expect(next.open[fp].githubIssueNumber).toBe(301);
+  });
+
+  it('hydrates ACK/historical gaps from GitHub Issues across runner replace', async () => {
+    const asOf = new Date('2026-12-01T16:00:00.000Z');
+    const hydrated = await hydrateAlertState({
+      asOf,
+      localStateRaw: null,
+      hydrator: {
+        async listOpsIssues() {
+          return [
+            {
+              number: 301,
+              title: '[PAGE] Season readiness smoke',
+              body: [
+                '<!-- season-readiness-identity: season-readiness/2026/w14/phase_a_plus_notify_smoke/FAIL -->',
+                '<!-- season-readiness-fingerprint: phase_a_plus_notify_smoke|notify_smoke|FAIL|14|2026 -->',
+              ].join('\n'),
+              state: 'open',
+              labels: ['ops-season-readiness', 'ops-ack'],
+              assignees: ['firemansghost'],
+              createdAt: '2026-12-01T15:00:00.000Z',
+              updatedAt: '2026-12-01T15:30:00.000Z',
+            },
+            {
+              number: 302,
+              title: '[PAGE] historical gap',
+              body: [
+                '<!-- season-readiness-identity: season-readiness/2026/w11/official_card_gap/WARN -->',
+                '<!-- season-readiness-fingerprint: official_card_gap|official_card|WARN|11|2026 -->',
+              ].join('\n'),
+              state: 'open',
+              labels: ['ops-season-readiness', 'ops-historical-gap'],
+              assignees: ['firemansghost'],
+              createdAt: '2026-11-20T15:00:00.000Z',
+              updatedAt: '2026-11-21T15:00:00.000Z',
+            },
+          ];
+        },
+      },
+    });
+    expect(hydrated.source).toBe('github_issues');
+    expect(hydrated.issueCount).toBe(2);
+    const smoke =
+      hydrated.state.open[
+        'phase_a_plus_notify_smoke|notify_smoke|FAIL|14|2026'
+      ];
+    expect(smoke.acknowledgedAt).toBeTruthy();
+    expect(smoke.githubIssueNumber).toBe(301);
+    expect(
+      hydrated.state.historicalGaps.some((h) =>
+        h.fingerprint.includes('official_card_gap')
+      )
+    ).toBe(true);
+  });
+
+  it('marks corrupt local state visible and safe', () => {
+    const bad = tryLoadAlertStateJson('{not-json');
+    expect(bad.corrupt).toBe(true);
+    expect(bad.state).toBeNull();
+    const wrong = tryLoadAlertStateJson(JSON.stringify({ schemaVersion: 99 }));
+    expect(wrong.corrupt).toBe(true);
+  });
+
+  it('recordFromOpsIssue preserves issue number for recovery targeting', () => {
+    const rec = recordFromOpsIssue(
+      {
+        number: 301,
+        title: '[PAGE] x',
+        body: '<!-- season-readiness-identity: season-readiness/2026/w14/x/FAIL -->\n<!-- season-readiness-fingerprint: x|x|FAIL|14|2026 -->',
+        state: 'open',
+        labels: ['ops-season-readiness'],
+        assignees: [],
+      },
+      new Date()
+    );
+    expect(rec?.githubIssueNumber).toBe(301);
+  });
+});
+
+describe('Phase A+ missing-run class distinctions', () => {
+  it('metadata unavailable is UNVERIFIED soft-page, not proof of missing run', () => {
+    const ev = evaluateMissingRun({
+      asOf: new Date('2026-11-30T20:00:00.000Z'),
+      hasFutureKickoffsInActiveWeek: true,
+      recentRuns: [],
+      workflowMetadataStatus: 'error',
+      workflowMetadataError: 'gh run list 403',
+    });
+    expect(ev.missingRunClass).toBe('metadata_unavailable');
+    expect(ev.finding.status).toBe('UNVERIFIED');
+    expect(ev.shouldNotify).toBe(true);
+    expect(ev.chatgptMondayOversightIndependent).toBe(true);
+    expect(ev.finding.evidence.blocksSafetyClaim).toBe(true);
+  });
+
+  it('audit execution failure vs missing execution', () => {
+    const asOf = new Date('2026-11-30T20:00:00.000Z');
+    const failed = evaluateMissingRun({
+      asOf,
+      hasFutureKickoffsInActiveWeek: true,
+      recentRuns: [
+        {
+          conclusion: 'failure',
+          completedAt: '2026-11-30T16:00:00.000Z',
+          workflow: 'season-readiness',
+        },
+      ],
+    });
+    expect(failed.missingRunClass).toBe('audit_execution_failure');
+    expect(failed.auditExecutionStatus).toBe('FAILED');
+
+    const missing = evaluateMissingRun({
+      asOf,
+      hasFutureKickoffsInActiveWeek: true,
+      recentRuns: [],
+    });
+    expect(missing.missingRunClass).toBe('missing_execution');
+    expect(missing.opsHealthStatus).toBe('MISSING_RUN');
+  });
+
+  it('offseason pause does not notify', () => {
+    const ev = evaluateMissingRun({
+      asOf: new Date('2027-02-02T16:00:00.000Z'),
+      hasFutureKickoffsInActiveWeek: false,
+      recentRuns: [],
+    });
+    expect(ev.missingRunClass).toBe('offseason_pause');
+    expect(ev.shouldNotify).toBe(false);
+    expect(ev.opsHealthStatus).toBe('INTENTIONALLY_PAUSED');
   });
 });
