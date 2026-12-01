@@ -2,6 +2,8 @@
 # workflow_dispatch ONLY — schedule DISABLED (PHASE_A_PLUS_SCHEDULE_ENABLED=false).
 # Does not mutate production football data.
 # ChatGPT Monday oversight remains independent of this watchdog.
+# Counts only readiness *audit* job executions — excludes notify_smoke.
+# Active week defaults from version-controlled config (no Week 14 hardcode).
 
 name: Check 2026 Season Readiness Missing Run (Manual)
 
@@ -30,10 +32,10 @@ on:
           - 'false'
         default: 'false'
       active_week:
-        description: 'Optional active week number'
+        description: 'Optional active week override (blank = version-controlled config)'
         required: false
         type: string
-        default: '14'
+        default: ''
       notify_mode:
         description: 'Notify mode when missing-run shouldNotify: dry_run | deliver_github | none'
         required: false
@@ -75,7 +77,7 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Collect recent readiness audit runs (metadata only)
+      - name: Collect recent readiness audit runs (job-level; exclude smoke)
         id: runs
         run: |
           set -euo pipefail
@@ -83,7 +85,7 @@ jobs:
           METADATA_STATUS=ok
           METADATA_ERROR=
           if gh run list --workflow "audit-season-readiness-2026-manual.yml" --limit 20 \
-            --json databaseId,conclusion,updatedAt,url,name,workflowName \
+            --json databaseId,conclusion,updatedAt,url,name,workflowName,event,displayTitle \
             > reports/season-readiness-recent-runs.json; then
             :
           else
@@ -91,18 +93,62 @@ jobs:
             METADATA_ERROR='gh run list failed'
             echo '[]' > reports/season-readiness-recent-runs.json
           fi
-          node -e '
-            const fs=require("fs");
-            const raw=JSON.parse(fs.readFileSync("reports/season-readiness-recent-runs.json","utf8"));
-            const runs=(Array.isArray(raw)?raw:[]).map(r=>({
-              conclusion: (r.conclusion||"unknown"),
-              completedAt: r.updatedAt,
-              workflow: r.workflowName || r.name || "season-readiness",
-              runId: r.databaseId,
-              htmlUrl: r.url
-            }));
-            fs.writeFileSync("reports/season-readiness-run-hints.json", JSON.stringify(runs,null,2));
-          '
+          node <<'NODE'
+          const fs = require('fs');
+          const { execFileSync } = require('child_process');
+          const raw = JSON.parse(
+            fs.readFileSync('reports/season-readiness-recent-runs.json', 'utf8')
+          );
+          const runs = [];
+          for (const r of Array.isArray(raw) ? raw : []) {
+            let jobs = [];
+            try {
+              const jobRaw = execFileSync(
+                'gh',
+                ['run', 'view', String(r.databaseId), '--json', 'jobs'],
+                { encoding: 'utf8', env: process.env }
+              );
+              jobs = JSON.parse(jobRaw).jobs || [];
+            } catch {
+              jobs = [];
+            }
+            const auditJob = jobs.find((j) => j.name === 'audit');
+            const notifyJob = jobs.find((j) => j.name === 'notify');
+            const smokeJob = jobs.find((j) => j.name === 'notify_smoke');
+            const runMode = smokeJob && !auditJob ? 'notify_smoke' : 'audit';
+            // Emit one hint per run keyed off the audit job when present.
+            if (auditJob) {
+              runs.push({
+                conclusion: auditJob.conclusion || r.conclusion || 'unknown',
+                completedAt: auditJob.completedAt || r.updatedAt,
+                workflow: r.workflowName || r.name || 'season-readiness',
+                runId: r.databaseId,
+                htmlUrl: r.url,
+                jobName: 'audit',
+                runMode,
+                notifyJobConclusion: notifyJob
+                  ? notifyJob.conclusion || null
+                  : null,
+              });
+            } else if (smokeJob) {
+              // Record smoke explicitly so evaluator can exclude it.
+              runs.push({
+                conclusion: smokeJob.conclusion || r.conclusion || 'unknown',
+                completedAt: smokeJob.completedAt || r.updatedAt,
+                workflow: r.workflowName || r.name || 'season-readiness',
+                runId: r.databaseId,
+                htmlUrl: r.url,
+                jobName: 'notify_smoke',
+                runMode: 'notify_smoke',
+                notifyJobConclusion: null,
+              });
+            }
+          }
+          fs.writeFileSync(
+            'reports/season-readiness-run-hints.json',
+            JSON.stringify(runs, null, 2)
+          );
+          NODE
           echo "metadata_status=${METADATA_STATUS}" >> "$GITHUB_OUTPUT"
           echo "metadata_error=${METADATA_ERROR}" >> "$GITHUB_OUTPUT"
 
@@ -126,10 +172,12 @@ jobs:
             --notify-mode "${INPUT_NOTIFY_MODE:-dry_run}"
           )
           if [ -n "${INPUT_AS_OF:-}" ]; then ARGS+=(--as-of "$INPUT_AS_OF"); fi
+          # Blank active_week → CLI loads version-controlled config (no W14 hardcode).
           if [ -n "${INPUT_ACTIVE_WEEK:-}" ]; then ARGS+=(--active-week "$INPUT_ACTIVE_WEEK"); fi
           if [ -n "${METADATA_ERROR:-}" ]; then ARGS+=(--metadata-error "$METADATA_ERROR"); fi
           echo "PHASE_A_PLUS_SCHEDULE_ENABLED=${PHASE_A_PLUS_SCHEDULE_ENABLED}"
           echo "ChatGPT Monday oversight: independent (not replaced by this watchdog)"
+          echo "active_week_input=${INPUT_ACTIVE_WEEK:-<version-controlled-config>}"
           npx tsx apps/jobs/check-season-readiness-missing-run.ts "${ARGS[@]}"
 
       - name: Upload missing-run artifacts
@@ -154,5 +202,6 @@ jobs:
           echo "PHASE_A_PLUS_SCHEDULE_ENABLED=false"
           echo "notify_mode: ${{ inputs.notify_mode }}"
           echo "token: GITHUB_TOKEN→GH_TOKEN"
+          echo "audit-job-only: notify_smoke excluded"
           echo "ChatGPT Monday oversight: independent"
           echo "============================================"

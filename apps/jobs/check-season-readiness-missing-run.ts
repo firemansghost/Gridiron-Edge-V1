@@ -2,8 +2,12 @@
 /**
  * Phase A+ — Evaluate missing-run / heartbeat and optionally notify.
  *
- * Distinguishes metadata-unavailable vs missing vs execution-failure vs offseason.
+ * Distinguishes metadata-unavailable vs missing vs execution-failure vs
+ * notification-delivery-failure vs offseason.
  * ChatGPT Monday oversight remains independent.
+ *
+ * Active week MUST come from version-controlled config (or explicit CLI) —
+ * no permanent Week 14 hardcode.
  */
 
 import * as fs from 'fs';
@@ -14,7 +18,10 @@ import {
   type WorkflowMetadataStatus,
   type WorkflowRunHint,
 } from './src/ops/season-readiness-missing-run';
-import { formatAmericaChicagoLabel } from './src/ops/season-readiness-audit';
+import {
+  formatAmericaChicagoLabel,
+  loadActiveWeekConfigFromDisk,
+} from './src/ops/season-readiness-audit';
 import { runNotifySeasonReadinessAlerts } from './notify-season-readiness-alerts';
 
 function parseBool(v: string | undefined, defaultValue: boolean): boolean {
@@ -32,6 +39,7 @@ function parseArgs(argv: string[]) {
   let metadataStatus: WorkflowMetadataStatus = 'ok';
   let metadataError: string | null = null;
   let notifyMode: 'dry_run' | 'deliver_github' | 'none' = 'dry_run';
+  let repoRoot: string | null = null;
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     const next = argv[i + 1];
@@ -62,6 +70,9 @@ function parseArgs(argv: string[]) {
     } else if (a === '--notify-mode' && next) {
       notifyMode = next as typeof notifyMode;
       i += 1;
+    } else if (a === '--repo-root' && next) {
+      repoRoot = next;
+      i += 1;
     }
   }
   return {
@@ -74,7 +85,19 @@ function parseArgs(argv: string[]) {
     metadataStatus,
     metadataError,
     notifyMode,
+    repoRoot,
   };
+}
+
+function resolveActiveWeek(
+  explicit: number | undefined,
+  repoRoot: string
+): number {
+  if (explicit != null && Number.isFinite(explicit) && explicit > 0) {
+    return explicit;
+  }
+  const cfg = loadActiveWeekConfigFromDisk(repoRoot);
+  return cfg.week;
 }
 
 export async function runCheckSeasonReadinessMissingRun(options?: {
@@ -83,6 +106,7 @@ export async function runCheckSeasonReadinessMissingRun(options?: {
   const args = parseArgs(options?.argv || process.argv.slice(2));
   const asOf =
     args.asOf && Number.isFinite(args.asOf.getTime()) ? args.asOf : new Date();
+  const repoRoot = path.resolve(args.repoRoot || process.cwd());
 
   let recentRuns: WorkflowRunHint[] = [];
   if (args.runsJson) {
@@ -99,11 +123,23 @@ export async function runCheckSeasonReadinessMissingRun(options?: {
     }
   }
 
+  let activeWeek: number;
+  try {
+    activeWeek = resolveActiveWeek(args.activeWeek, repoRoot);
+  } catch (err) {
+    console.error(
+      `[season-readiness-missing-run] active week resolve failed: ${
+        err instanceof Error ? err.message : 'unknown'
+      }`
+    );
+    return { exitCode: 1 };
+  }
+
   const evaluation = evaluateMissingRun({
     asOf,
     hasFutureKickoffsInActiveWeek: args.hasFuture,
     hasFriSatSlate: args.friSat,
-    activeWeek: args.activeWeek,
+    activeWeek,
     recentRuns,
     workflowMetadataStatus: args.metadataStatus,
     workflowMetadataError: args.metadataError,
@@ -120,6 +156,7 @@ export async function runCheckSeasonReadinessMissingRun(options?: {
     JSON.stringify(
       {
         ...evaluation,
+        activeWeek,
         asOfAmericaChicagoLabel: formatAmericaChicagoLabel(asOf),
         mutationsInvoked: false,
       },
@@ -129,7 +166,7 @@ export async function runCheckSeasonReadinessMissingRun(options?: {
   );
 
   const syntheticReport = missingRunEvaluationToReport(evaluation, {
-    activeWeek: args.activeWeek,
+    activeWeek,
   });
   const reportPath = path.join(
     args.reportDir,
@@ -138,7 +175,7 @@ export async function runCheckSeasonReadinessMissingRun(options?: {
   fs.writeFileSync(reportPath, JSON.stringify(syntheticReport, null, 2));
 
   console.log(
-    `[season-readiness-missing-run] class=${evaluation.missingRunClass} missing=${evaluation.missing} shouldNotify=${evaluation.shouldNotify} status=${evaluation.finding.status}`
+    `[season-readiness-missing-run] class=${evaluation.missingRunClass} missing=${evaluation.missing} shouldNotify=${evaluation.shouldNotify} status=${evaluation.finding.status} activeWeek=${activeWeek}`
   );
   console.log(`[season-readiness-missing-run] ${evaluation.message}`);
   console.log(`[season-readiness-missing-run] wrote ${evaluationPath}`);

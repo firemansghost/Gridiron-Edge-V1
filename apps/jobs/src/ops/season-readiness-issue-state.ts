@@ -18,8 +18,10 @@ import {
   emptyAlertState,
   fingerprintMarker,
   identityMarker,
+  parseDurableTimestamp,
   parseFingerprintMarker,
   parseIdentityMarker,
+  renderDurableStateMarkers,
   tryLoadAlertStateJson,
   type AlertStateStore,
   type OpenAlertRecord,
@@ -68,13 +70,16 @@ export function recordFromOpsIssue(
   issue: OpsIssueSnapshot,
   asOf: Date
 ): OpenAlertRecord | null {
-  const identity = parseIdentityMarker(issue.body || '');
+  const body = issue.body || '';
+  const identity = parseIdentityMarker(body);
   const fingerprint =
-    parseFingerprintMarker(issue.body || '') ||
+    parseFingerprintMarker(body) ||
     (identity ? identity.replace(/\//g, '|') : null);
-  if (!fingerprint && !identity) return null;
+  // Incomplete hydration: missing identity markers → do not invent state
+  // (prevents wrong recovery close / silent duplicate identity).
+  if (!fingerprint || !identity) return null;
 
-  const parts = (identity || '').split('/');
+  const parts = identity.split('/');
   // season-readiness/{season}/w{week}/{findingId}/{status}
   const findingId = parts[3] || `issue-${issue.number}`;
   const statusRaw = (parts[4] || 'FAIL') as FindingStatus;
@@ -88,27 +93,36 @@ export function recordFromOpsIssue(
     ? statusRaw
     : 'FAIL';
   const labels = new Set(issue.labels.map((l) => l.toLowerCase()));
-  const acknowledgedAt = labels.has(OPS_ACK_LABEL.toLowerCase())
-    ? issue.updatedAt || asOf.toISOString()
-    : null;
   const historicalGap = labels.has(OPS_HISTORICAL_GAP_LABEL.toLowerCase());
-  const key = fingerprint || `${findingId}|unknown|${status}|0|0`;
+
+  // Authoritative durable markers — never infer escalation/ACK solely from updatedAt.
+  const firstSeenAt =
+    parseDurableTimestamp(body, 'first-seen-at') ||
+    issue.createdAt ||
+    asOf.toISOString();
+  const lastPagedAt = parseDurableTimestamp(body, 'last-paged-at');
+  const ackedAtMarker = parseDurableTimestamp(body, 'acked-at');
+  const hasAckLabel = labels.has(OPS_ACK_LABEL.toLowerCase());
+  // ACK: durable marker wins; label-only ACK is truthy via stable firstSeenAt (not updatedAt).
+  const acknowledgedAt =
+    ackedAtMarker || (hasAckLabel ? firstSeenAt : null);
+  // Escalation markers ONLY from body — never title regex / updatedAt.
+  const escalated12hAt = parseDurableTimestamp(body, 'escalated-12h-at');
+  const escalated36hAt = parseDurableTimestamp(body, 'escalated-36h-at');
 
   return {
-    fingerprint: key,
+    fingerprint,
     findingId,
     check: findingId,
     status,
     notifyClass: classifyIssueNotifyClass(issue.title, status),
-    firstSeenAt: issue.createdAt || asOf.toISOString(),
+    firstSeenAt,
     lastSeenAt: issue.updatedAt || asOf.toISOString(),
-    lastPagedAt: issue.updatedAt || asOf.toISOString(),
+    lastPagedAt,
     sampleCount: 1,
     acknowledgedAt,
-    escalated12hAt: /ESCALATION|12h/i.test(issue.title)
-      ? issue.updatedAt || null
-      : null,
-    escalated36hAt: /36h/i.test(issue.title) ? issue.updatedAt || null : null,
+    escalated12hAt,
+    escalated36hAt,
     githubIssueNumber: issue.number,
     historicalGap,
     lastMessage: issue.title,
@@ -174,6 +188,10 @@ export async function hydrateAlertState(input: {
                 Date.parse(rec.firstSeenAt) < Date.parse(state.open[k].firstSeenAt)
                   ? rec.firstSeenAt
                   : state.open[k].firstSeenAt,
+              // Prefer issue-body durable markers; fill gaps from local cache only.
+              lastPagedAt: state.open[k].lastPagedAt || rec.lastPagedAt,
+              acknowledgedAt:
+                state.open[k].acknowledgedAt || rec.acknowledgedAt,
               escalated12hAt:
                 state.open[k].escalated12hAt || rec.escalated12hAt,
               escalated36hAt:
@@ -224,12 +242,28 @@ export async function hydrateAlertState(input: {
 export function buildIssueBodyExtras(input: {
   identity: string;
   fingerprint: string;
+  firstSeenAt?: string | null;
+  lastPagedAt?: string | null;
+  acknowledgedAt?: string | null;
+  escalated12hAt?: string | null;
+  escalated36hAt?: string | null;
 }): string {
   return [
-    identityMarker(input.identity),
-    fingerprintMarker(input.fingerprint),
+    renderDurableStateMarkers(input),
     `Assignee target: @${DEFAULT_OPS_ASSIGNEE}`,
   ].join('\n');
+}
+
+/** Used when Issues list hydrate fails — search before creating a duplicate page. */
+export function findIssueNumberByIdentity(
+  issues: OpsIssueSnapshot[],
+  identity: string
+): number | null {
+  for (const issue of issues) {
+    if (issue.state !== 'open') continue;
+    if (parseIdentityMarker(issue.body || '') === identity) return issue.number;
+  }
+  return null;
 }
 
 export function createGhIssueStateHydrator(input?: {

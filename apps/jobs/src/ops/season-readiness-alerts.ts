@@ -50,6 +50,70 @@ export function fingerprintMarker(fingerprint: string): string {
   return `<!-- season-readiness-fingerprint: ${fingerprint} -->`;
 }
 
+/** Durable ISO timestamps in issue bodies — authoritative across runners (not issue.updatedAt). */
+export type DurableTimestampKind =
+  | 'first-seen-at'
+  | 'last-paged-at'
+  | 'acked-at'
+  | 'escalated-12h-at'
+  | 'escalated-36h-at';
+
+export function durableTimestampMarker(
+  kind: DurableTimestampKind,
+  iso: string
+): string {
+  return `<!-- season-readiness-${kind}: ${iso} -->`;
+}
+
+export function parseDurableTimestamp(
+  body: string,
+  kind: DurableTimestampKind
+): string | null {
+  const re = new RegExp(
+    `<!--\\s*season-readiness-${kind}:\\s*([^\\s]+)\\s*-->`,
+    'i'
+  );
+  const m = body.match(re);
+  if (!m) return null;
+  const d = Date.parse(m[1]);
+  return Number.isFinite(d) ? new Date(d).toISOString() : null;
+}
+
+export function renderDurableStateMarkers(input: {
+  identity: string;
+  fingerprint: string;
+  firstSeenAt?: string | null;
+  lastPagedAt?: string | null;
+  acknowledgedAt?: string | null;
+  escalated12hAt?: string | null;
+  escalated36hAt?: string | null;
+}): string {
+  const lines = [
+    identityMarker(input.identity),
+    fingerprintMarker(input.fingerprint),
+  ];
+  if (input.firstSeenAt) {
+    lines.push(durableTimestampMarker('first-seen-at', input.firstSeenAt));
+  }
+  if (input.lastPagedAt) {
+    lines.push(durableTimestampMarker('last-paged-at', input.lastPagedAt));
+  }
+  if (input.acknowledgedAt) {
+    lines.push(durableTimestampMarker('acked-at', input.acknowledgedAt));
+  }
+  if (input.escalated12hAt) {
+    lines.push(
+      durableTimestampMarker('escalated-12h-at', input.escalated12hAt)
+    );
+  }
+  if (input.escalated36hAt) {
+    lines.push(
+      durableTimestampMarker('escalated-36h-at', input.escalated36hAt)
+    );
+  }
+  return lines.join('\n');
+}
+
 export type NotifyClass =
   | 'PAGE'
   | 'SOFT_PAGE'

@@ -22,10 +22,13 @@ import {
   OPS_ISSUE_LABEL,
   commitSuccessfulDeliveries,
   formatAlertPlanMarkdown,
+  parseIdentityMarker,
+  renderDurableStateMarkers,
   type AlertAction,
   type AlertPlan,
   type AlertStateStore,
   type NotificationDeliveryStatus,
+  type OpenAlertRecord,
 } from './season-readiness-alerts';
 import { buildIssueBodyExtras } from './season-readiness-issue-state';
 
@@ -76,6 +79,19 @@ export interface GitHubIssueTransport {
     number: number;
     labels: string[];
   }): Promise<{ ok: boolean; detail?: string }>;
+  /** Search open issues by identity marker before creating a duplicate page. */
+  findOpenIssueByIdentity?(identity: string): Promise<number | null>;
+  /** Rewrite durable timestamp markers into the issue body (authoritative state). */
+  upsertDurableMarkers?(input: {
+    number: number;
+    identity: string;
+    fingerprint: string;
+    firstSeenAt?: string | null;
+    lastPagedAt?: string | null;
+    acknowledgedAt?: string | null;
+    escalated12hAt?: string | null;
+    escalated36hAt?: string | null;
+  }): Promise<{ ok: boolean; detail?: string }>;
 }
 
 export interface NotifyOptions {
@@ -117,7 +133,20 @@ function pageTitle(action: AlertAction, plan: AlertPlan): string {
   return `${prefix} Season readiness ${plan.season} W${plan.activeWeek}: ${action.issueIdentity}`;
 }
 
-function pageBody(action: AlertAction, plan: AlertPlan, opts: NotifyOptions): string {
+function recordForAction(
+  action: AlertAction,
+  plan: AlertPlan
+): OpenAlertRecord | null {
+  return plan.nextState.open[action.fingerprint] || null;
+}
+
+function pageBody(
+  action: AlertAction,
+  plan: AlertPlan,
+  opts: NotifyOptions,
+  asOfIso: string
+): string {
+  const rec = recordForAction(action, plan);
   const lines = [
     `## Season readiness alert`,
     '',
@@ -158,6 +187,12 @@ function pageBody(action: AlertAction, plan: AlertPlan, opts: NotifyOptions): st
       buildIssueBodyExtras({
         identity: action.issueIdentity,
         fingerprint: action.fingerprint,
+        firstSeenAt: rec?.firstSeenAt || asOfIso,
+        // Page create delivery success → lastPagedAt becomes asOf (written here; commit mirrors).
+        lastPagedAt: asOfIso,
+        acknowledgedAt: rec?.acknowledgedAt || null,
+        escalated12hAt: rec?.escalated12hAt || null,
+        escalated36hAt: rec?.escalated36hAt || null,
       })
     );
     lines.push('');
@@ -166,6 +201,43 @@ function pageBody(action: AlertAction, plan: AlertPlan, opts: NotifyOptions): st
     '_Phase A+ notify only — no production writes / auto-COMMIT. Phase B remains human-gated._'
   );
   return lines.join('\n');
+}
+
+async function syncDurableMarkers(
+  github: GitHubIssueTransport,
+  action: AlertAction,
+  plan: AlertPlan,
+  issueNumber: number,
+  asOfIso: string
+): Promise<void> {
+  if (!github.upsertDurableMarkers) return;
+  const rec = recordForAction(action, plan);
+  const escalated12hAt =
+    action.type === 'escalate_12h'
+      ? asOfIso
+      : rec?.escalated12hAt || null;
+  const escalated36hAt =
+    action.type === 'escalate_36h'
+      ? asOfIso
+      : rec?.escalated36hAt || null;
+  const lastPagedAt =
+    action.type === 'page' ||
+    action.type === 'soft_page' ||
+    action.type === 'dedupe_update' ||
+    action.type === 'escalate_12h' ||
+    action.type === 'escalate_36h'
+      ? asOfIso
+      : rec?.lastPagedAt || null;
+  await github.upsertDurableMarkers({
+    number: issueNumber,
+    identity: action.issueIdentity,
+    fingerprint: action.fingerprint,
+    firstSeenAt: rec?.firstSeenAt || asOfIso,
+    lastPagedAt,
+    acknowledgedAt: rec?.acknowledgedAt || null,
+    escalated12hAt,
+    escalated36hAt,
+  });
 }
 
 async function deliverGithub(
@@ -202,18 +274,46 @@ async function deliverGithub(
   }
 
   try {
-    if (action.type === 'recovery' && existingIssueNumber) {
+    // Resolve issue number: hydrated state first, then identity search (anti-duplicate).
+    let issueNumber = existingIssueNumber;
+    if (
+      !issueNumber &&
+      opts.github.findOpenIssueByIdentity &&
+      (action.type === 'page' ||
+        action.type === 'soft_page' ||
+        action.type === 'dedupe_update' ||
+        action.type === 'escalate_12h' ||
+        action.type === 'escalate_36h' ||
+        action.type === 'recovery')
+    ) {
+      issueNumber = await opts.github.findOpenIssueByIdentity(
+        action.issueIdentity
+      );
+    }
+
+    if (action.type === 'recovery') {
+      if (!issueNumber) {
+        return {
+          ...base,
+          ok: false,
+          dryRun: false,
+          detail:
+            'recovery refused: no hydrated/matched issue number — refusing wrong close',
+          githubIssueNumber: null,
+          githubIssueUrl: null,
+        };
+      }
       await opts.github.commentOnIssue({
-        number: existingIssueNumber,
+        number: issueNumber,
         body: `✅ Recovery: ${action.message}\n\nClosing operational issue.`,
       });
-      await opts.github.closeIssue({ number: existingIssueNumber });
+      await opts.github.closeIssue({ number: issueNumber });
       return {
         ...base,
         ok: true,
         dryRun: false,
-        detail: `closed issue #${existingIssueNumber}`,
-        githubIssueNumber: existingIssueNumber,
+        detail: `closed issue #${issueNumber}`,
+        githubIssueNumber: issueNumber,
         githubIssueUrl: null,
       };
     }
@@ -222,18 +322,25 @@ async function deliverGithub(
       (action.type === 'dedupe_update' ||
         action.type === 'escalate_12h' ||
         action.type === 'escalate_36h') &&
-      existingIssueNumber
+      issueNumber
     ) {
       await opts.github.commentOnIssue({
-        number: existingIssueNumber,
+        number: issueNumber,
         body: `🔁 ${action.type}: ${action.message}\n\nasOf: \`${plan.asOfUtc}\``,
       });
+      await syncDurableMarkers(
+        opts.github,
+        action,
+        plan,
+        issueNumber,
+        plan.asOfUtc
+      );
       return {
         ...base,
         ok: true,
         dryRun: false,
-        detail: `commented on issue #${existingIssueNumber}`,
-        githubIssueNumber: existingIssueNumber,
+        detail: `commented on issue #${issueNumber}`,
+        githubIssueNumber: issueNumber,
         githubIssueUrl: null,
       };
     }
@@ -242,18 +349,27 @@ async function deliverGithub(
       const assignee = opts.assignee || DEFAULT_OPS_ASSIGNEE;
       const result = await opts.github.createOrUpdateIssue({
         title: pageTitle(action, plan),
-        body: pageBody(action, plan, opts),
+        body: pageBody(action, plan, opts, plan.asOfUtc),
         labels: [OPS_ISSUE_LABEL],
         identity: action.issueIdentity,
         fingerprint: action.fingerprint,
         assignee,
-        existingIssueNumber,
+        existingIssueNumber: issueNumber,
       });
       if (opts.github.assignIssue) {
         await opts.github.assignIssue({
           number: result.number,
           assignee,
         });
+      }
+      if (!result.created) {
+        await syncDurableMarkers(
+          opts.github,
+          action,
+          plan,
+          result.number,
+          plan.asOfUtc
+        );
       }
       return {
         ...base,
@@ -272,7 +388,7 @@ async function deliverGithub(
       ok: true,
       dryRun: false,
       detail: `no github issue action for type=${action.type}`,
-      githubIssueNumber: existingIssueNumber,
+      githubIssueNumber: issueNumber,
       githubIssueUrl: null,
     };
   } catch (err) {
@@ -675,6 +791,110 @@ export function createGhCliIssueTransport(input?: {
         return {
           ok: false,
           detail: err instanceof Error ? err.message : 'label add failed',
+        };
+      }
+    },
+    async findOpenIssueByIdentity(identity) {
+      try {
+        const raw = execFile(
+          'gh',
+          [
+            'issue',
+            'list',
+            ...repoArgs,
+            '--state',
+            'open',
+            '--search',
+            `${identity} in:body`,
+            '--limit',
+            '20',
+            '--json',
+            'number,body,state',
+          ],
+          { encoding: 'utf8', env: process.env }
+        );
+        const parsed = JSON.parse(raw) as Array<{
+          number: number;
+          body: string;
+          state: string;
+        }>;
+        for (const issue of parsed) {
+          if (parseIdentityMarker(issue.body || '') === identity) {
+            return issue.number;
+          }
+        }
+        return null;
+      } catch {
+        return null;
+      }
+    },
+    async upsertDurableMarkers({
+      number,
+      identity,
+      fingerprint,
+      firstSeenAt,
+      lastPagedAt,
+      acknowledgedAt,
+      escalated12hAt,
+      escalated36hAt,
+    }) {
+      try {
+        const raw = execFile(
+          'gh',
+          [
+            'api',
+            ...repoArgs,
+            `repos/{owner}/{repo}/issues/${number}`,
+            '--jq',
+            '.body',
+          ],
+          { encoding: 'utf8', env: process.env }
+        );
+        const current = (raw || '').replace(/\n$/, '');
+        const stripped = current
+          .split('\n')
+          .filter(
+            (line) =>
+              !/<!--\s*season-readiness-(identity|fingerprint|first-seen-at|last-paged-at|acked-at|escalated-12h-at|escalated-36h-at):/i.test(
+                line
+              )
+          )
+          .join('\n')
+          .trim();
+        const markers = renderDurableStateMarkers({
+          identity,
+          fingerprint,
+          firstSeenAt,
+          lastPagedAt,
+          acknowledgedAt,
+          escalated12hAt,
+          escalated36hAt,
+        });
+        const nextBody = `${markers}\n\n${stripped}`.trim() + '\n';
+        const bodyFile = writeTemp(nextBody);
+        try {
+          execFile(
+            'gh',
+            [
+              'api',
+              ...repoArgs,
+              '--method',
+              'PATCH',
+              `repos/{owner}/{repo}/issues/${number}`,
+              '-F',
+              `body=@${bodyFile}`,
+            ],
+            { encoding: 'utf8', env: process.env }
+          );
+        } finally {
+          fs.unlinkSync(bodyFile);
+        }
+        return { ok: true };
+      } catch (err) {
+        return {
+          ok: false,
+          detail:
+            err instanceof Error ? err.message : 'upsertDurableMarkers failed',
         };
       }
     },
