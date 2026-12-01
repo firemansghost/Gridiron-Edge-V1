@@ -5,7 +5,8 @@
  * Usage:
  *   npx tsx apps/jobs/audit-season-readiness-2026.ts --season 2026 [--as-of ISO] [--expected-main-sha SHA]
  *
- * SELECT-only via Prisma. No mutations. No provider calls.
+ * SELECT-only via Prisma (prefer interactive read snapshot transaction).
+ * No mutations. No provider calls.
  */
 
 import * as fs from 'fs';
@@ -16,12 +17,16 @@ import {
   OFFICIAL_STRATEGY_TAG,
   CORE_RATINGS_MODEL,
   CORE_RATINGS_SOURCE,
+  SHADOW_ALLOWLIST,
   auditSeasonReadiness,
   formatSeasonReadinessMarkdown,
   integrityLedgerExists,
   loadActiveWeekConfigFromDisk,
+  loadAutomationReportHintsFromDisk,
   loadIntegrityHeldModelIds,
+  loadRatingsLifecycleReceiptFromDisk,
   parseSeasonReadinessArgs,
+  type AutomationReportHint,
   type SeasonReadinessReadStore,
 } from './src/ops/season-readiness-audit';
 
@@ -42,6 +47,8 @@ function createPrismaReadStore(prisma: PrismaClient): SeasonReadinessReadStore {
           status: true,
           homeScore: true,
           awayScore: true,
+          homeTeamId: true,
+          awayTeamId: true,
         },
         orderBy: [{ week: 'asc' }, { date: 'asc' }, { id: 'asc' }],
       });
@@ -55,6 +62,7 @@ function createPrismaReadStore(prisma: PrismaClient): SeasonReadinessReadStore {
           week: true,
           teamId: true,
           epaOff: true,
+          epaDef: true,
         },
       });
     },
@@ -112,9 +120,40 @@ function createPrismaReadStore(prisma: PrismaClient): SeasonReadinessReadStore {
           repoCommitSha: true,
           totalGames: true,
           availableCount: true,
+          unavailableCount: true,
         },
         orderBy: [{ week: 'asc' }, { modelDefinitionId: 'asc' }],
       });
+    },
+    async loadShadowPredictions(season) {
+      const runs = await prisma.shadowModelCaptureRun.findMany({
+        where: {
+          season,
+          modelDefinitionId: { in: [...SHADOW_ALLOWLIST] },
+          status: 'COMPLETE',
+        },
+        select: { id: true, modelDefinitionId: true },
+      });
+      if (runs.length === 0) return [];
+      const runById = new Map(runs.map((r) => [r.id, r.modelDefinitionId]));
+      const preds = await prisma.shadowModelPrediction.findMany({
+        where: { captureRunId: { in: runs.map((r) => r.id) } },
+        select: {
+          gameId: true,
+          week: true,
+          kickoffTimestamp: true,
+          captureRunId: true,
+          predictionStatus: true,
+        },
+      });
+      return preds.map((p) => ({
+        gameId: p.gameId,
+        week: p.week,
+        kickoffTimestamp: p.kickoffTimestamp,
+        captureRunId: p.captureRunId,
+        modelDefinitionId: runById.get(p.captureRunId) || 'unknown',
+        predictionStatus: String(p.predictionStatus),
+      }));
     },
     async loadClosingCoverageForGames(gameIds) {
       if (gameIds.length === 0) return [];
@@ -154,6 +193,100 @@ function createPrismaReadStore(prisma: PrismaClient): SeasonReadinessReadStore {
   };
 }
 
+/** Wrap store loads in one interactive transaction for a consistent read snapshot. */
+function createTransactionalReadStore(
+  prisma: PrismaClient
+): SeasonReadinessReadStore {
+  const inner = createPrismaReadStore(prisma);
+  let cached: {
+    games?: Awaited<ReturnType<SeasonReadinessReadStore['loadGames']>>;
+    tgs?: Awaited<ReturnType<SeasonReadinessReadStore['loadTeamGameStats']>>;
+    bets?: Awaited<ReturnType<SeasonReadinessReadStore['loadOfficialBets']>>;
+    ratings?: Awaited<
+      ReturnType<SeasonReadinessReadStore['loadCoreRatingsFingerprint']>
+    >;
+    shadows?: Awaited<
+      ReturnType<SeasonReadinessReadStore['loadShadowCaptureRuns']>
+    >;
+    preds?: Awaited<
+      ReturnType<SeasonReadinessReadStore['loadShadowPredictions']>
+    >;
+  } | null = null;
+
+  async function hydrate(season: number) {
+    if (cached) return cached;
+    // Prefer a single interactive transaction so all SELECTs share one snapshot.
+    // Prisma does not expose SET TRANSACTION READ ONLY portably; we never write.
+    cached = await prisma.$transaction(async (tx) => {
+      const txStore = createPrismaReadStore(tx as unknown as PrismaClient);
+      const [games, tgs, bets, ratings, shadows, preds] = await Promise.all([
+        txStore.loadGames(season),
+        txStore.loadTeamGameStats(season),
+        txStore.loadOfficialBets(season),
+        txStore.loadCoreRatingsFingerprint(season),
+        txStore.loadShadowCaptureRuns(season),
+        txStore.loadShadowPredictions(season),
+      ]);
+      return { games, tgs, bets, ratings, shadows, preds };
+    });
+    return cached;
+  }
+
+  return {
+    async loadGames(season) {
+      return (await hydrate(season)).games!;
+    },
+    async loadTeamGameStats(season) {
+      return (await hydrate(season)).tgs!;
+    },
+    async loadOfficialBets(season) {
+      return (await hydrate(season)).bets!;
+    },
+    async loadCoreRatingsFingerprint(season) {
+      return (await hydrate(season)).ratings!;
+    },
+    async loadShadowCaptureRuns(season) {
+      return (await hydrate(season)).shadows!;
+    },
+    async loadShadowPredictions(season) {
+      return (await hydrate(season)).preds!;
+    },
+    async loadClosingCoverageForGames(gameIds) {
+      // Closing coverage depends on candidate game IDs from predictions; load after hydrate.
+      return inner.loadClosingCoverageForGames(gameIds);
+    },
+    async loadMarketFreshness(season, week) {
+      return inner.loadMarketFreshness(season, week);
+    },
+  };
+}
+
+function loadAutomationReportsFromPath(
+  filePath: string
+): AutomationReportHint[] {
+  const raw = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  if (Array.isArray(raw)) return raw as AutomationReportHint[];
+  if (raw && typeof raw === 'object' && Array.isArray(raw.reports)) {
+    return raw.reports as AutomationReportHint[];
+  }
+  return [
+    {
+      observedAt: String(
+        raw.generatedAt || raw.observedAt || raw.asOf || new Date().toISOString()
+      ),
+      outcome: String(raw.outcome || raw.status || 'unknown'),
+      activeWeek: Number(raw.activeWeek ?? raw.week ?? 0),
+      providerCalls:
+        typeof raw.providerCalls === 'number' ? raw.providerCalls : undefined,
+      mutationsInvoked:
+        typeof raw.mutationsInvoked === 'boolean'
+          ? raw.mutationsInvoked
+          : undefined,
+      source: filePath,
+    },
+  ];
+}
+
 export async function runSeasonReadinessAudit(options?: {
   argv?: string[];
   store?: SeasonReadinessReadStore;
@@ -168,11 +301,12 @@ export async function runSeasonReadinessAudit(options?: {
     return { exitCode: 1 };
   }
 
+  const asOfSource = args.asOfProvided ? 'operator' : 'wall_clock';
   const asOf =
     args.asOf && Number.isFinite(args.asOf.getTime())
       ? args.asOf
       : new Date();
-  if (args.asOf && !Number.isFinite(args.asOf.getTime())) {
+  if (args.asOfProvided && args.asOf && !Number.isFinite(args.asOf.getTime())) {
     console.error('[season-readiness-audit] invalid --as-of timestamp');
     return { exitCode: 1 };
   }
@@ -181,6 +315,7 @@ export async function runSeasonReadinessAudit(options?: {
   console.log('[season-readiness-audit] mode=READ_ONLY');
   console.log(`[season-readiness-audit] season=${args.season}`);
   console.log(`[season-readiness-audit] asOf=${asOf.toISOString()}`);
+  console.log(`[season-readiness-audit] asOfSource=${asOfSource}`);
   console.log(
     '[season-readiness-audit] providers/ratings-writes/odds-writes/bets/scores/migrations: not invoked'
   );
@@ -197,21 +332,52 @@ export async function runSeasonReadinessAudit(options?: {
     return { exitCode: 1 };
   }
 
+  let automationReports: AutomationReportHint[] | undefined;
+  let automationReportsSource: string | null = null;
+  if (args.automationReportsPath) {
+    try {
+      automationReports = loadAutomationReportsFromPath(
+        path.resolve(repoRoot, args.automationReportsPath)
+      );
+      automationReportsSource = args.automationReportsPath;
+    } catch (err) {
+      console.error(
+        `[season-readiness-audit] automation reports load failed: ${
+          err instanceof Error ? err.message : 'unknown'
+        }`
+      );
+      return { exitCode: 1 };
+    }
+  } else {
+    const loaded = loadAutomationReportHintsFromDisk(repoRoot);
+    if (loaded) {
+      automationReports = loaded.reports;
+      automationReportsSource = loaded.source;
+    }
+  }
+
+  const lifecycleReceipt = loadRatingsLifecycleReceiptFromDisk(repoRoot);
+
   const ownsPrisma = !options?.prisma && !options?.store;
   const prisma = options?.store
     ? null
     : options?.prisma || new PrismaClient();
   const store =
-    options?.store || createPrismaReadStore(prisma as PrismaClient);
+    options?.store ||
+    createTransactionalReadStore(prisma as PrismaClient);
 
   try {
     const report = await auditSeasonReadiness(store, {
       season: args.season,
       asOf,
+      asOfSource,
       activeWeekConfig,
       integrityLedgerPresent: integrityLedgerExists(repoRoot),
       integrityHeldModelIds: loadIntegrityHeldModelIds(repoRoot),
       expectedMainSha: args.expectedMainSha,
+      automationReports,
+      automationReportsSource,
+      lifecycleReceipt,
     });
 
     const stamp = asOf.toISOString().replace(/[:.]/g, '-');

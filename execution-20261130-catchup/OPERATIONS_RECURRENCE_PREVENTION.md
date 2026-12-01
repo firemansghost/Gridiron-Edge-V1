@@ -9,16 +9,18 @@ Active-week JSON stuck at week **10** (updated 2026-11-03) through 2026-11-30. T
 3. Green scheduled workflows ≠ healthy ops.
 4. `workflow_dispatch` auth gaps (ghs_ / PAT Actions read-only) blocked catchup until `GH_TOKEN` Actions R/W.
 
-## Phase A — Read-only weekly audit — **IMPLEMENTED** (merge gated on independent ACCEPT)
+## Phase A — Read-only weekly audit — **IMPLEMENTED** (v2 harden in flight)
 
 ### Deliverable
 | Path | Role |
 |---|---|
-| `apps/jobs/src/ops/season-readiness-audit.ts` | Pure audit (PASS/WARN/FAIL/MISSED/UNVERIFIED + evidence) |
-| `apps/jobs/audit-season-readiness-2026.ts` | Prisma **SELECT-only** CLI |
+| `apps/jobs/src/ops/season-readiness-audit.ts` | Pure audit v2 (PASS/WARN/FAIL/MISSED/UNVERIFIED + evidence) |
+| `apps/jobs/audit-season-readiness-2026.ts` | Prisma **SELECT-only** CLI (+ optional read snapshot txn) |
 | `.github/workflows/audit-season-readiness-2026-manual.yml` | `workflow_dispatch` only |
-| `apps/jobs/__tests__/season-readiness-audit.test.ts` | Unit + W11–13 stall fixture |
+| `apps/jobs/__tests__/season-readiness-audit.test.ts` | Unit + W11–13 stall + Bobby harden fixtures |
 | `execution-20261130-catchup/SEASON_READINESS_AUDIT_PHASE_A.md` | Operator receipt |
+| `execution-20261130-catchup/SEASON_READINESS_AUDIT_HARDEN_V2.md` | Harden receipt + baseline run 46553060733 |
+| `execution-20261130-catchup/PHASE_A_PLUS_SCHEDULE_ALERT_DESIGN.md` | Schedule/alert **design only** (no enable) |
 
 ### Inputs
 - `season` (default 2026; must equal 2026)
