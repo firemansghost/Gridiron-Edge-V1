@@ -17,3 +17,8 @@
 - Capture authorized W14 shadow cohorts (Core-only unless contracts say otherwise; Elo/roster integrity-held)
 - Then bump `GENERIC_SHADOW_T30_ACTIVE_WEEK_2026.json` + matching test fixtures with independent acceptance
 - Confirm T-30 automation after merge
+
+## Championship weekend (pre-window)
+See `CHAMPIONSHIP_WEEKEND_EXECUTION_PLAN.md` + `CHAMPIONSHIP_WEEKEND_PRE_WINDOW_RECEIPT.md`.
+Active week **14** on main `d47332a…`. Earliest kickoff **2026-12-04 17:00 CT**.
+Stage C/D **not** in-window yet. Preserve official 19 + Core/roster/Elo cohorts.
