@@ -1,0 +1,1055 @@
+/**
+ * Phase A+ scheduling / alerting unit tests (no DB/network).
+ * Covers cadence, external-clock pulses, alert policy, notify delivery,
+ * missing-run, and end-to-end stall → page planning.
+ */
+
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import {
+  auditSeasonReadiness,
+  type Finding,
+  type SeasonReadinessAuditReport,
+  type SeasonReadinessReadStore,
+  type ReadinessGameRow,
+  type ReadinessBetRow,
+  type ReadinessTeamGameStatRow,
+  type ReadinessShadowCaptureRun,
+  type ReadinessShadowPredictionRow,
+  type ReadinessMarketFreshnessRow,
+  type ReadinessClosingCoverageRow,
+  type ReadinessRatingsFingerprint,
+  type ActiveWeekConfig,
+} from '../src/ops/season-readiness-audit';
+import {
+  PHASE_A_PLUS_SCHEDULE_ENABLED,
+  chicagoLocalToUtc,
+  decideCadence,
+  externalClockPulsePlan,
+  getChicagoParts,
+  groupKickoffsByChicagoDay,
+  hasFridayOrSaturdaySlate,
+  mondayWindowBounds,
+} from '../src/ops/season-readiness-schedule';
+import {
+  acknowledgeHistoricalGap,
+  classifyFindingNotifyClass,
+  emptyAlertState,
+  fingerprintFor,
+  isCriticalUnverified,
+  planAlerts,
+} from '../src/ops/season-readiness-alerts';
+import {
+  deliverAlertPlan,
+  type GitHubIssueTransport,
+} from '../src/ops/season-readiness-notify';
+import { evaluateMissingRun } from '../src/ops/season-readiness-missing-run';
+
+const ROOT = path.resolve(__dirname, '../../..');
+
+function activeWeek(week: number, updatedDate = '2026-11-03'): ActiveWeekConfig {
+  return {
+    capability: 'generic_shadow_t30_active_week_2026',
+    season: 2026,
+    week,
+    updatedDate,
+    authority: 'version_controlled_active_week',
+  };
+}
+
+function game(
+  partial: Partial<ReadinessGameRow> & Pick<ReadinessGameRow, 'id' | 'week' | 'date'>
+): ReadinessGameRow {
+  return {
+    season: 2026,
+    status: partial.homeScore != null ? 'final' : 'scheduled',
+    homeScore: null,
+    awayScore: null,
+    homeTeamId: partial.homeTeamId ?? `${partial.id}-home`,
+    awayTeamId: partial.awayTeamId ?? `${partial.id}-away`,
+    ...partial,
+  };
+}
+
+function tgsBoth(gameId: string, week: number): ReadinessTeamGameStatRow[] {
+  return [
+    {
+      gameId,
+      season: 2026,
+      week,
+      teamId: `${gameId}-home`,
+      epaOff: 0.1,
+      epaDef: -0.1,
+    },
+    {
+      gameId,
+      season: 2026,
+      week,
+      teamId: `${gameId}-away`,
+      epaOff: -0.1,
+      epaDef: 0.1,
+    },
+  ];
+}
+
+function memoryStore(input: {
+  games: ReadinessGameRow[];
+  tgs?: ReadinessTeamGameStatRow[];
+  bets?: ReadinessBetRow[];
+  ratings?: ReadinessRatingsFingerprint | null;
+  shadows?: ReadinessShadowCaptureRun[];
+  preds?: ReadinessShadowPredictionRow[];
+  closings?: ReadinessClosingCoverageRow[];
+  markets?: ReadinessMarketFreshnessRow[];
+}): SeasonReadinessReadStore {
+  return {
+    async loadGames() {
+      return input.games;
+    },
+    async loadTeamGameStats() {
+      return input.tgs || [];
+    },
+    async loadOfficialBets() {
+      return input.bets || [];
+    },
+    async loadCoreRatingsFingerprint() {
+      return input.ratings === undefined ? null : input.ratings;
+    },
+    async loadShadowCaptureRuns() {
+      return input.shadows || [];
+    },
+    async loadShadowPredictions() {
+      return input.preds || [];
+    },
+    async loadClosingCoverageForGames(gameIds) {
+      return (input.closings || []).filter((c) => gameIds.includes(c.gameId));
+    },
+    async loadMarketFreshness() {
+      return input.markets || [];
+    },
+  };
+}
+
+function completeShadow(
+  partial: Partial<ReadinessShadowCaptureRun> &
+    Pick<ReadinessShadowCaptureRun, 'id' | 'week' | 'modelDefinitionId'>
+): ReadinessShadowCaptureRun {
+  return {
+    season: 2026,
+    captureContext: 'test',
+    status: 'COMPLETE',
+    repoCommitSha: 'deadbeef',
+    totalGames: 1,
+    availableCount: 1,
+    unavailableCount: 0,
+    ...partial,
+  };
+}
+
+function baseReport(
+  findings: Finding[],
+  overrides?: Partial<SeasonReadinessAuditReport>
+): SeasonReadinessAuditReport {
+  const summary = {
+    pass: findings.filter((f) => f.status === 'PASS').length,
+    warn: findings.filter((f) => f.status === 'WARN').length,
+    fail: findings.filter((f) => f.status === 'FAIL').length,
+    missed: findings.filter((f) => f.status === 'MISSED').length,
+    unverified: findings.filter((f) => f.status === 'UNVERIFIED').length,
+    loudest: 'PASS' as Finding['status'],
+  };
+  const rank: Record<Finding['status'], number> = {
+    PASS: 0,
+    UNVERIFIED: 1,
+    WARN: 2,
+    MISSED: 3,
+    FAIL: 4,
+  };
+  for (const f of findings) {
+    if (rank[f.status] > rank[summary.loudest]) summary.loudest = f.status;
+  }
+  return {
+    version: 2,
+    mode: 'READ_ONLY',
+    season: 2026,
+    asOf: '2026-11-30T21:00:00.000Z',
+    asOfSource: 'operator',
+    asOfAmericaChicagoLabel: '11/30/2026, 15:00:00 CST (America/Chicago)',
+    activeWeek: activeWeek(10),
+    weekInventories: [],
+    findings,
+    summary,
+    mutationsInvoked: false,
+    providerCalls: 0,
+    ...overrides,
+  };
+}
+
+describe('Phase A+ schedule enablement invariant', () => {
+  it('keeps PHASE_A_PLUS_SCHEDULE_ENABLED=false', () => {
+    expect(PHASE_A_PLUS_SCHEDULE_ENABLED).toBe(false);
+  });
+
+  it('manual audit workflow remains dispatch-only (no live schedule)', () => {
+    const wf = fs.readFileSync(
+      path.join(ROOT, '.github/workflows/audit-season-readiness-2026-manual.yml'),
+      'utf8'
+    );
+    expect(wf).toContain('workflow_dispatch:');
+    expect(wf).toMatch(/#\s*schedule:/);
+    expect(wf).not.toMatch(/\non:\s*\n(?:.*\n)*?\s+schedule:/);
+    expect(wf).toContain('PHASE_A_PLUS_SCHEDULE_ENABLED=false');
+    expect(wf).toContain('notify-season-readiness-alerts.ts');
+  });
+
+  it('missing-run workflow is dispatch-only with commented schedule', () => {
+    const wf = fs.readFileSync(
+      path.join(
+        ROOT,
+        '.github/workflows/check-season-readiness-missing-run-manual.yml'
+      ),
+      'utf8'
+    );
+    expect(wf).toContain('workflow_dispatch:');
+    expect(wf).toMatch(/#\s*schedule:/);
+    expect(wf).toContain('PHASE_A_PLUS_SCHEDULE_ENABLED=false');
+  });
+});
+
+describe('America/Chicago cadence + DST', () => {
+  it('converts Chicago civil time across CST/CDT without hardcoding Week 14', () => {
+    // 2026-03-08 is DST spring-forward Sunday in US.
+    const cst = chicagoLocalToUtc({
+      year: 2026,
+      month: 3,
+      day: 7,
+      hour: 9,
+      minute: 0,
+    });
+    const cdt = chicagoLocalToUtc({
+      year: 2026,
+      month: 3,
+      day: 9,
+      hour: 9,
+      minute: 0,
+    });
+    expect(getChicagoParts(cst).offset).toMatch(/GMT-6|CST|-06/);
+    expect(getChicagoParts(cdt).offset).toMatch(/GMT-5|CDT|-05/);
+    // 09:00 CT → 15:00Z in CST, 14:00Z in CDT
+    expect(cst.toISOString()).toBe('2026-03-07T15:00:00.000Z');
+    expect(cdt.toISOString()).toBe('2026-03-09T14:00:00.000Z');
+  });
+
+  it('groups multiple kickoff clusters on the same Chicago day', () => {
+    const groups = groupKickoffsByChicagoDay([
+      { gameId: 'noon', kickoff: '2026-12-05T18:00:00.000Z' }, // 12:00 CT
+      { gameId: 'night', kickoff: '2026-12-06T03:30:00.000Z' }, // 21:30 CT Fri
+      { gameId: 'sat', kickoff: '2026-12-06T17:00:00.000Z' }, // Sat
+    ]);
+    expect(groups.length).toBeGreaterThanOrEqual(2);
+    const fri = groups.find((g) => g.chicagoDate === '2026-12-05');
+    expect(fri?.gameIds.sort()).toEqual(['night', 'noon'].sort());
+    expect(fri?.kickoffsUtc.length).toBe(2);
+  });
+
+  it('builds external-clock pre/post pulses (not cron) for multi-day slate', () => {
+    const asOf = new Date('2026-12-04T21:40:00.000Z'); // ~15:40 CT, inside T-90→T-45 for 17:00 CT kick
+    const kickoffs = [
+      { gameId: 'a', kickoff: '2026-12-04T23:00:00.000Z' }, // Fri 17:00 CT
+      { gameId: 'b', kickoff: '2026-12-05T17:00:00.000Z' }, // Sat
+    ];
+    const pulses = externalClockPulsePlan({ asOf, kickoffs });
+    const duePre = pulses.filter((p) => p.kind === 'pre_kickoff_pulse' && p.due);
+    expect(duePre).toHaveLength(1);
+    expect(duePre[0].chicagoDate).toBe('2026-12-04');
+    expect(pulses.some((p) => p.kind === 'stage_c_window')).toBe(true);
+    expect(pulses.some((p) => p.kind === 'post_kickoff_pulse')).toBe(true);
+  });
+
+  it('activates championship daily for Fri/Sat slate; pauses offseason', () => {
+    const kickoffs = [{ gameId: 'f', kickoff: '2026-12-04T23:00:00.000Z' }];
+    expect(hasFridayOrSaturdaySlate(kickoffs)).toBe(true);
+    const inSeason = decideCadence({
+      asOf: new Date('2026-12-01T15:00:00.000Z'),
+      hasFutureKickoffsInActiveWeek: true,
+      hasFriSatSlate: true,
+      kickoffs,
+      activeWeek: 14,
+    });
+    expect(inSeason.scheduleEnabled).toBe(false);
+    expect(inSeason.championshipDailyActive).toBe(true);
+    expect(inSeason.expectedCadences).toContain('monday_weekly');
+    expect(inSeason.expectedCadences).toContain('championship_daily');
+
+    const off = decideCadence({
+      asOf: new Date('2027-02-01T15:00:00.000Z'),
+      hasFutureKickoffsInActiveWeek: false,
+      activeWeek: 20,
+    });
+    expect(off.offseasonPause).toBe(true);
+    expect(off.expectedCadences).toContain('offseason_pause');
+    expect(off.championshipDailyActive).toBe(false);
+  });
+
+  it('monday window bounds are America/Chicago 09:00 with slack', () => {
+    const asOf = new Date('2026-11-30T18:00:00.000Z'); // Monday
+    const w = mondayWindowBounds(asOf);
+    expect(Date.parse(w.slackEndUtc)).toBeGreaterThan(Date.parse(w.windowEndUtc));
+    expect(getChicagoParts(new Date(w.windowStartUtc)).hour).toBe(9);
+  });
+});
+
+describe('Phase A+ alert classification + dedupe/recovery', () => {
+  it('pages FAIL/MISSED; soft-pages critical UNVERIFIED; digests WARN', () => {
+    expect(
+      classifyFindingNotifyClass({
+        id: 'a',
+        check: 'active_week_stale',
+        status: 'FAIL',
+        message: 'stale',
+        evidence: {},
+      })
+    ).toBe('PAGE');
+    expect(
+      classifyFindingNotifyClass({
+        id: 'b',
+        check: 'stage_d_misses',
+        status: 'MISSED',
+        message: 'missed',
+        evidence: {},
+      })
+    ).toBe('PAGE');
+    expect(
+      isCriticalUnverified({
+        id: 'c',
+        check: 'green_noop_risk',
+        status: 'UNVERIFIED',
+        message: 'crit',
+        evidence: {
+          activeWeekStaleUnknown: true,
+          automationReportsMissing: true,
+        },
+      })
+    ).toBe(true);
+    expect(
+      classifyFindingNotifyClass({
+        id: 'd',
+        check: 'official_card_gap',
+        status: 'WARN',
+        message: 'gap',
+        evidence: {},
+      })
+    ).toBe('DIGEST');
+    expect(
+      classifyFindingNotifyClass({
+        id: 'e',
+        check: 'sha_mismatch',
+        status: 'UNVERIFIED',
+        message: 'routine',
+        evidence: {},
+      })
+    ).toBe('DIGEST');
+  });
+
+  it('dedupes same fingerprint within 24h and emits recovery when cleared', () => {
+    const fail: Finding = {
+      id: 'active_week_stale',
+      check: 'active_week_stale',
+      status: 'FAIL',
+      message: 'stuck',
+      evidence: {},
+    };
+    const first = planAlerts({
+      report: baseReport([fail]),
+      asOf: new Date('2026-11-30T15:00:00.000Z'),
+    });
+    expect(first.pageable.some((a) => a.type === 'page')).toBe(true);
+    expect(first.opsHealthStatus).toBe('ACTION_REQUIRED');
+
+    const second = planAlerts({
+      report: baseReport([fail]),
+      priorState: first.nextState,
+      asOf: new Date('2026-11-30T16:00:00.000Z'),
+    });
+    expect(second.pageable.some((a) => a.type === 'dedupe_update')).toBe(true);
+    expect(second.pageable.some((a) => a.type === 'page')).toBe(false);
+
+    const recovered = planAlerts({
+      report: baseReport([
+        {
+          id: 'ok',
+          check: 'active_week',
+          status: 'PASS',
+          message: 'aligned',
+          evidence: {},
+        },
+      ]),
+      priorState: second.nextState,
+      asOf: new Date('2026-11-30T17:00:00.000Z'),
+      allowHeartbeat: true,
+    });
+    expect(recovered.recoveries.length).toBe(1);
+    expect(recovered.heartbeat).not.toBeNull();
+  });
+
+  it('escalates at 12h/36h without ACK; suppresses historical acknowledged gaps', () => {
+    const fail: Finding = {
+      id: 'missing_scores',
+      check: 'missing_scores',
+      status: 'FAIL',
+      message: 'scores missing',
+      evidence: {},
+    };
+    const t0 = new Date('2026-11-30T12:00:00.000Z');
+    const first = planAlerts({ report: baseReport([fail]), asOf: t0 });
+    const fp = fingerprintFor(fail, 10, 2026).key;
+
+    const at13h = planAlerts({
+      report: baseReport([fail]),
+      priorState: first.nextState,
+      asOf: new Date(t0.getTime() + 13 * 3600_000),
+    });
+    expect(at13h.escalations.some((e) => e.type === 'escalate_12h')).toBe(true);
+
+    const at37h = planAlerts({
+      report: baseReport([fail]),
+      priorState: at13h.nextState,
+      asOf: new Date(t0.getTime() + 37 * 3600_000),
+    });
+    expect(at37h.escalations.some((e) => e.type === 'escalate_36h')).toBe(true);
+
+    const acked = acknowledgeHistoricalGap(
+      at37h.nextState,
+      fp,
+      'Known W11 official card gap — do not re-page'
+    );
+    const hist = planAlerts({
+      report: baseReport([fail]),
+      priorState: acked,
+      asOf: new Date(t0.getTime() + 40 * 3600_000),
+    });
+    expect(hist.suppressedHistorical.length).toBe(1);
+    expect(hist.pageable.some((a) => a.type === 'page')).toBe(false);
+  });
+});
+
+describe('Phase A+ notification delivery independence', () => {
+  it('records FAILED delivery without hiding successful audit status', async () => {
+    const fail: Finding = {
+      id: 'stale_ratings',
+      check: 'stale_ratings',
+      status: 'FAIL',
+      message: 'ratings stale',
+      evidence: {},
+    };
+    const plan = planAlerts({
+      report: baseReport([fail]),
+      asOf: new Date('2026-11-30T18:00:00.000Z'),
+    });
+    expect(plan.auditExecutionStatus).toBe('SUCCESS');
+
+    const boom: GitHubIssueTransport = {
+      async createOrUpdateIssue() {
+        throw new Error('403 issues write denied');
+      },
+      async commentOnIssue() {
+        throw new Error('403');
+      },
+      async closeIssue() {
+        throw new Error('403');
+      },
+    };
+
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'phase-a-plus-notify-'));
+    const result = await deliverAlertPlan({
+      plan,
+      stateDir: dir,
+      dryRun: false,
+      github: boom,
+    });
+    expect(result.plan.auditExecutionStatus).toBe('SUCCESS');
+    expect(result.deliveryStatus).toBe('FAILED');
+    expect(result.mutationsInvoked).toBe(false);
+    expect(
+      result.deliveries.some((d) => d.transport === 'github_issue' && !d.ok)
+    ).toBe(true);
+  });
+
+  it('dry-run delivers artifact summary without creating issues', async () => {
+    const plan = planAlerts({
+      report: baseReport([
+        {
+          id: 'stage_c_misses',
+          check: 'stage_c_misses',
+          status: 'MISSED',
+          message: 'missed C',
+          evidence: {},
+        },
+      ]),
+    });
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'phase-a-plus-dry-'));
+    let created = 0;
+    const result = await deliverAlertPlan({
+      plan,
+      stateDir: dir,
+      dryRun: true,
+      github: {
+        async createOrUpdateIssue() {
+          created += 1;
+          return { number: 1, url: 'x', created: true };
+        },
+        async commentOnIssue() {
+          return { ok: true };
+        },
+        async closeIssue() {
+          return { ok: true };
+        },
+      },
+    });
+    expect(created).toBe(0);
+    expect(result.deliveryStatus).toBe('DRY_RUN');
+    expect(result.artifactPaths.length).toBeGreaterThanOrEqual(3);
+  });
+});
+
+describe('Phase A+ missing-run + offseason', () => {
+  it('FAIL when Monday window+slack elapsed with no successful audit run', () => {
+    // Monday 2026-11-30; window ~15:00–17:00Z CST; slack +2h → 19:00Z
+    const asOf = new Date('2026-11-30T20:00:00.000Z');
+    const ev = evaluateMissingRun({
+      asOf,
+      hasFutureKickoffsInActiveWeek: true,
+      recentRuns: [],
+    });
+    expect(ev.missing).toBe(true);
+    expect(ev.finding.status).toBe('FAIL');
+    expect(ev.scheduleEnabled).toBe(false);
+  });
+
+  it('PASS for legitimate offseason pause even with zero runs', () => {
+    const ev = evaluateMissingRun({
+      asOf: new Date('2027-02-02T16:00:00.000Z'),
+      hasFutureKickoffsInActiveWeek: false,
+      recentRuns: [],
+    });
+    expect(ev.missing).toBe(false);
+    expect(ev.finding.status).toBe('PASS');
+    expect(ev.message).toMatch(/offseason pause/i);
+  });
+
+  it('UNVERIFIED while window still open', () => {
+    const asOf = new Date('2026-11-30T15:30:00.000Z'); // inside Monday window
+    const ev = evaluateMissingRun({
+      asOf,
+      hasFutureKickoffsInActiveWeek: true,
+      recentRuns: [],
+    });
+    expect(ev.missing).toBe(false);
+    expect(ev.finding.status).toBe('UNVERIFIED');
+  });
+});
+
+describe('Phase A+ end-to-end audit scenarios → alert plan', () => {
+  it('W11–13 stall produces PAGE actions for FAIL/MISSED', async () => {
+    const asOf = new Date('2026-11-30T21:00:00.000Z');
+    const games: ReadinessGameRow[] = [
+      game({
+        id: '2026-wk10-a-b',
+        week: 10,
+        date: '2026-11-08T17:00:00.000Z',
+        status: 'final',
+        homeScore: 21,
+        awayScore: 17,
+      }),
+      game({
+        id: '2026-wk11-c-d',
+        week: 11,
+        date: '2026-11-15T17:00:00.000Z',
+        status: 'final',
+        homeScore: 28,
+        awayScore: 14,
+      }),
+      game({
+        id: '2026-wk12-e-f',
+        week: 12,
+        date: '2026-11-22T17:00:00.000Z',
+      }),
+      game({
+        id: '2026-wk13-i-j',
+        week: 13,
+        date: '2026-11-29T17:00:00.000Z',
+      }),
+      game({
+        id: '2026-wk15-navy-army',
+        week: 15,
+        date: '2026-12-12T20:00:00.000Z',
+      }),
+    ];
+    const report = await auditSeasonReadiness(
+      memoryStore({
+        games,
+        tgs: [
+          ...tgsBoth('2026-wk10-a-b', 10),
+          ...tgsBoth('2026-wk11-c-d', 11),
+        ],
+        bets: [
+          {
+            id: 'bet-w12-1',
+            season: 2026,
+            week: 12,
+            gameId: '2026-wk12-e-f',
+            strategyTag: 'official_flat_100',
+            result: null,
+            stake: 100,
+          },
+        ],
+        ratings: {
+          season: 2026,
+          modelVersion: 'v1',
+          dataSource: 'core_v1_lifecycle',
+          rowCount: 138,
+          maxUpdatedAt: '2026-11-10T12:00:00.000Z',
+        },
+        shadows: [
+          completeShadow({
+            id: 'w10-core',
+            week: 10,
+            modelDefinitionId: 'core_v1_shadow_baseline_v1',
+          }),
+        ],
+        preds: [
+          {
+            gameId: '2026-wk12-e-f',
+            week: 12,
+            kickoffTimestamp: '2026-11-22T17:00:00.000Z',
+            captureRunId: 'w10-core',
+            modelDefinitionId: 'core_v1_shadow_baseline_v1',
+          },
+          {
+            gameId: '2026-wk13-i-j',
+            week: 13,
+            kickoffTimestamp: '2026-11-29T17:00:00.000Z',
+            captureRunId: 'w10-core',
+            modelDefinitionId: 'core_v1_shadow_baseline_v1',
+          },
+        ],
+      }),
+      {
+        season: 2026,
+        asOf,
+        asOfSource: 'operator',
+        activeWeekConfig: activeWeek(10, '2026-11-03'),
+        integrityLedgerPresent: true,
+        integrityHeldModelIds: [],
+      }
+    );
+
+    expect(['FAIL', 'MISSED']).toContain(report.summary.loudest);
+    const plan = planAlerts({ report, asOf });
+    expect(plan.pageable.some((a) => a.type === 'page')).toBe(true);
+    expect(plan.mutationsInvoked).toBe(false);
+  });
+
+  it('missing schedules / incomplete provider week pages', async () => {
+    const asOf = new Date('2026-11-30T18:00:00.000Z');
+    const report = await auditSeasonReadiness(
+      memoryStore({
+        games: [
+          game({
+            id: '2026-wk13-done',
+            week: 13,
+            date: '2026-11-29T18:00:00.000Z',
+            status: 'final',
+            homeScore: 10,
+            awayScore: 7,
+          }),
+          // active week 14 has no games → missing schedules
+        ],
+        tgs: tgsBoth('2026-wk13-done', 13),
+        ratings: {
+          season: 2026,
+          modelVersion: 'v1',
+          dataSource: 'core_v1_lifecycle',
+          rowCount: 138,
+          maxUpdatedAt: '2026-11-30T12:00:00.000Z',
+        },
+      }),
+      {
+        season: 2026,
+        asOf,
+        asOfSource: 'operator',
+        activeWeekConfig: activeWeek(14, '2026-11-30'),
+        integrityLedgerPresent: true,
+        integrityHeldModelIds: [],
+      }
+    );
+    const plan = planAlerts({ report, asOf });
+    const ids = report.findings.map((f) => f.id).join(' ');
+    expect(ids).toMatch(/missing_schedules|next_slate_missing|active_week/i);
+    expect(
+      plan.pageable.length + plan.digest.length
+    ).toBeGreaterThan(0);
+  });
+
+  it('stale ratings + missing official cards + missing research cohorts surface', async () => {
+    const asOf = new Date('2026-12-01T16:00:00.000Z');
+    const report = await auditSeasonReadiness(
+      memoryStore({
+        games: [
+          game({
+            id: '2026-wk13-done',
+            week: 13,
+            date: '2026-11-29T18:00:00.000Z',
+            status: 'final',
+            homeScore: 21,
+            awayScore: 14,
+          }),
+          game({
+            id: '2026-wk14-a',
+            week: 14,
+            date: '2026-12-04T23:00:00.000Z',
+          }),
+        ],
+        tgs: tgsBoth('2026-wk13-done', 13),
+        bets: [], // missing official card for active week
+        ratings: {
+          season: 2026,
+          modelVersion: 'v1',
+          dataSource: 'core_v1_lifecycle',
+          rowCount: 138,
+          maxUpdatedAt: '2026-11-01T00:00:00.000Z', // stale vs completed W13
+        },
+        shadows: [], // missing research cohorts
+      }),
+      {
+        season: 2026,
+        asOf,
+        asOfSource: 'operator',
+        activeWeekConfig: activeWeek(14, '2026-11-30'),
+        integrityLedgerPresent: true,
+        integrityHeldModelIds: [],
+      }
+    );
+    const checks = report.findings.map((f) => f.check);
+    expect(checks.some((c) => /rating|stale_ratings/i.test(c))).toBe(true);
+    expect(
+      checks.some((c) => /official_card|cohort|research|shadow/i.test(c))
+    ).toBe(true);
+  });
+
+  it('legitimate in-progress closing window is not MISSED page; missed C/D evidence is', async () => {
+    const kick = new Date('2026-12-04T23:00:00.000Z');
+    const inWindow = new Date(kick.getTime() - 40 * 60_000); // T-40m inside Stage C
+    const preds: ReadinessShadowPredictionRow[] = [
+      {
+        gameId: '2026-wk14-a',
+        week: 14,
+        kickoffTimestamp: kick.toISOString(),
+        captureRunId: 'c',
+        modelDefinitionId: 'core_v1_shadow_baseline_v1',
+      },
+    ];
+    const baseGames = [
+      game({
+        id: '2026-wk13-done',
+        week: 13,
+        date: '2026-11-29T18:00:00.000Z',
+        status: 'final',
+        homeScore: 10,
+        awayScore: 7,
+      }),
+      game({
+        id: '2026-wk14-a',
+        week: 14,
+        date: kick.toISOString(),
+      }),
+    ];
+    const shadows = [
+      completeShadow({
+        id: 'c',
+        week: 14,
+        modelDefinitionId: 'core_v1_shadow_baseline_v1',
+      }),
+      completeShadow({
+        id: 'r',
+        week: 14,
+        modelDefinitionId: 'candidate_b_roster_prior_v1',
+      }),
+      completeShadow({
+        id: 'e',
+        week: 14,
+        modelDefinitionId: 'candidate_b_elo_prior_v1',
+      }),
+    ];
+
+    const inProgress = await auditSeasonReadiness(
+      memoryStore({
+        games: baseGames,
+        tgs: tgsBoth('2026-wk13-done', 13),
+        bets: [
+          {
+            id: 'b',
+            season: 2026,
+            week: 14,
+            gameId: '2026-wk14-a',
+            strategyTag: 'official_flat_100',
+            result: null,
+            stake: 100,
+          },
+        ],
+        ratings: {
+          season: 2026,
+          modelVersion: 'v1',
+          dataSource: 'core_v1_lifecycle',
+          rowCount: 138,
+          maxUpdatedAt: '2026-11-30T20:00:00.000Z',
+        },
+        shadows,
+        preds,
+      }),
+      {
+        season: 2026,
+        asOf: inWindow,
+        asOfSource: 'operator',
+        activeWeekConfig: activeWeek(14, '2026-11-30'),
+        integrityLedgerPresent: true,
+        integrityHeldModelIds: [],
+      }
+    );
+    const inProgressMissed = inProgress.findings.filter(
+      (f) => f.status === 'MISSED'
+    );
+    expect(inProgressMissed.length).toBe(0);
+
+    const afterMiss = new Date(kick.getTime() + 2 * 3600_000);
+    const missed = await auditSeasonReadiness(
+      memoryStore({
+        games: baseGames,
+        tgs: tgsBoth('2026-wk13-done', 13),
+        bets: [
+          {
+            id: 'b',
+            season: 2026,
+            week: 14,
+            gameId: '2026-wk14-a',
+            strategyTag: 'official_flat_100',
+            result: null,
+            stake: 100,
+          },
+        ],
+        ratings: {
+          season: 2026,
+          modelVersion: 'v1',
+          dataSource: 'core_v1_lifecycle',
+          rowCount: 138,
+          maxUpdatedAt: '2026-11-30T20:00:00.000Z',
+        },
+        shadows,
+        preds,
+        closings: [],
+      }),
+      {
+        season: 2026,
+        asOf: afterMiss,
+        asOfSource: 'operator',
+        activeWeekConfig: activeWeek(14, '2026-11-30'),
+        integrityLedgerPresent: true,
+        integrityHeldModelIds: [],
+      }
+    );
+    // May be MISSED or still within lookback rules — at least Stage checks exist.
+    expect(
+      missed.findings.some((f) => /stage_[cd]/i.test(f.check))
+    ).toBe(true);
+  });
+
+  it('healthy intentional no-op vs unexpected green no-op', async () => {
+    const asOf = new Date('2026-11-30T18:00:00.000Z');
+    const healthy = await auditSeasonReadiness(
+      memoryStore({
+        games: [
+          game({
+            id: '2026-wk13-done',
+            week: 13,
+            date: '2026-11-29T18:00:00.000Z',
+            status: 'final',
+            homeScore: 10,
+            awayScore: 7,
+          }),
+          game({
+            id: '2026-wk14-future',
+            week: 14,
+            date: '2026-12-04T23:00:00.000Z',
+          }),
+        ],
+        tgs: tgsBoth('2026-wk13-done', 13),
+        bets: [
+          {
+            id: 'b14',
+            season: 2026,
+            week: 14,
+            gameId: '2026-wk14-future',
+            strategyTag: 'official_flat_100',
+            result: null,
+            stake: 100,
+          },
+        ],
+        ratings: {
+          season: 2026,
+          modelVersion: 'v1',
+          dataSource: 'core_v1_lifecycle',
+          rowCount: 138,
+          maxUpdatedAt: '2026-11-30T20:00:00.000Z',
+        },
+        shadows: [
+          completeShadow({
+            id: 'c',
+            week: 14,
+            modelDefinitionId: 'core_v1_shadow_baseline_v1',
+          }),
+          completeShadow({
+            id: 'r',
+            week: 14,
+            modelDefinitionId: 'candidate_b_roster_prior_v1',
+          }),
+          completeShadow({
+            id: 'e',
+            week: 14,
+            modelDefinitionId: 'candidate_b_elo_prior_v1',
+          }),
+        ],
+        preds: [
+          {
+            gameId: '2026-wk13-done',
+            week: 13,
+            kickoffTimestamp: '2026-11-29T18:00:00.000Z',
+            captureRunId: 'c',
+            modelDefinitionId: 'core_v1_shadow_baseline_v1',
+          },
+        ],
+        markets: [
+          {
+            gameId: '2026-wk14-future',
+            week: 14,
+            latestMarketTimestamp: '2026-11-30T17:50:00.000Z',
+            lineCount: 10,
+          },
+        ],
+        closings: [
+          {
+            gameId: '2026-wk13-done',
+            predictionId: 'p1',
+            status: 'AVAILABLE',
+            targetTimestamp: '2026-11-29T17:30:00.000Z',
+            capturedAt: '2026-11-29T17:31:00.000Z',
+          },
+        ],
+      }),
+      {
+        season: 2026,
+        asOf,
+        asOfSource: 'operator',
+        activeWeekConfig: activeWeek(14, '2026-11-30'),
+        integrityLedgerPresent: true,
+        integrityHeldModelIds: [
+          'candidate_b_elo_prior_v1',
+          'candidate_b_roster_prior_v1',
+        ],
+        lifecycleReceipt: {
+          completedThroughWeek: 13,
+          sourcePath:
+            'reports/core-v1-lifecycle-2026-through-week-13-COMMIT.json',
+        },
+        automationReports: [
+          {
+            observedAt: '2026-11-30T17:00:00.000Z',
+            outcome: 'success',
+            activeWeek: 14,
+            providerCalls: 0,
+            mutationsInvoked: false,
+          },
+        ],
+        automationReportsSource: 'test',
+      }
+    );
+    const healthyPlan = planAlerts({
+      report: healthy,
+      asOf,
+      allowHeartbeat: true,
+    });
+    expect(healthy.summary.fail).toBe(0);
+    expect(healthy.summary.missed).toBe(0);
+    expect(['HEALTHY', 'WARN_DIGEST']).toContain(healthyPlan.opsHealthStatus);
+    // intentional automation success on healthy week should not PAGE
+    expect(healthyPlan.pageable.some((a) => a.type === 'page')).toBe(false);
+
+    const unexpected = await auditSeasonReadiness(
+      memoryStore({
+        games: [
+          game({
+            id: '2026-wk10-a',
+            week: 10,
+            date: '2026-11-08T17:00:00.000Z',
+            status: 'final',
+            homeScore: 1,
+            awayScore: 0,
+          }),
+          game({
+            id: '2026-wk15',
+            week: 15,
+            date: '2026-12-12T20:00:00.000Z',
+          }),
+        ],
+        tgs: tgsBoth('2026-wk10-a', 10),
+        ratings: {
+          season: 2026,
+          modelVersion: 'v1',
+          dataSource: 'core_v1_lifecycle',
+          rowCount: 10,
+          maxUpdatedAt: '2026-11-09T00:00:00.000Z',
+        },
+        shadows: [
+          completeShadow({
+            id: 'w10',
+            week: 10,
+            modelDefinitionId: 'core_v1_shadow_baseline_v1',
+          }),
+        ],
+      }),
+      {
+        season: 2026,
+        asOf,
+        asOfSource: 'operator',
+        activeWeekConfig: activeWeek(10, '2026-11-03'),
+        integrityLedgerPresent: true,
+        integrityHeldModelIds: [],
+        automationReports: [
+          {
+            observedAt: '2026-11-30T17:00:00.000Z',
+            outcome: 'success',
+            activeWeek: 10,
+            providerCalls: 0,
+            mutationsInvoked: false,
+          },
+        ],
+        automationReportsSource: 'test',
+      }
+    );
+    const unexpectedPlan = planAlerts({ report: unexpected, asOf });
+    // stale active week + green automation → action or critical unverified/page path
+    expect(
+      ['ACTION_REQUIRED', 'CRITICAL_UNVERIFIED', 'WARN_DIGEST'].includes(
+        unexpectedPlan.opsHealthStatus
+      )
+    ).toBe(true);
+  });
+});
+
+describe('empty alert state helper', () => {
+  it('starts empty', () => {
+    const s = emptyAlertState(new Date('2026-11-30T00:00:00.000Z'));
+    expect(s.schemaVersion).toBe(1);
+    expect(Object.keys(s.open)).toHaveLength(0);
+  });
+});

@@ -1,0 +1,126 @@
+# Phase A+ — Missing-run / heartbeat evaluator for season readiness audits.
+# workflow_dispatch ONLY — schedule DISABLED (PHASE_A_PLUS_SCHEDULE_ENABLED=false).
+# Does not mutate production football data. Independent of audit finding loudest status.
+
+name: Check 2026 Season Readiness Missing Run (Manual)
+
+on:
+  workflow_dispatch:
+    inputs:
+      as_of:
+        description: 'Optional ISO as-of (default now). America/Chicago labels on artifact.'
+        required: false
+        type: string
+        default: ''
+      has_future_kickoffs:
+        description: 'Whether active week still has future kickoffs (in-season)'
+        required: true
+        type: choice
+        options:
+          - 'true'
+          - 'false'
+        default: 'true'
+      fri_sat_slate:
+        description: 'Active week includes Fri/Sat Chicago slate (championship daily)'
+        required: true
+        type: choice
+        options:
+          - 'true'
+          - 'false'
+        default: 'false'
+  # schedule:  # DISABLED until separate enablement ACCEPT (PHASE_A_PLUS_SCHEDULE_ENABLED=false)
+  #   - cron: '0 17 * * 1'   # Mon ~11:00 CT — after Monday audit slack
+  # Narrow Stage C/D missing evidence remains on external-clock / audit pulses — not this cron.
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: check-season-readiness-missing-run-2026
+  cancel-in-progress: false
+
+jobs:
+  missing-run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PHASE_A_PLUS_SCHEDULE_ENABLED: 'false'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Collect recent readiness audit runs (metadata only)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p reports
+          gh run list --workflow "audit-season-readiness-2026-manual.yml" --limit 20 \
+            --json databaseId,conclusion,updatedAt,url,name,workflowName \
+            > reports/season-readiness-recent-runs.json || echo '[]' > reports/season-readiness-recent-runs.json
+          # Normalize to WorkflowRunHint shape
+          node -e '
+            const fs=require("fs");
+            const raw=JSON.parse(fs.readFileSync("reports/season-readiness-recent-runs.json","utf8"));
+            const runs=(Array.isArray(raw)?raw:[]).map(r=>({
+              conclusion: (r.conclusion||"unknown"),
+              completedAt: r.updatedAt,
+              workflow: r.workflowName || r.name || "season-readiness",
+              runId: r.databaseId,
+              htmlUrl: r.url
+            }));
+            fs.writeFileSync("reports/season-readiness-run-hints.json", JSON.stringify(runs,null,2));
+          '
+
+      - name: Evaluate missing-run
+        env:
+          INPUT_AS_OF: ${{ inputs.as_of }}
+          INPUT_HAS_FUTURE: ${{ inputs.has_future_kickoffs }}
+          INPUT_FRI_SAT: ${{ inputs.fri_sat_slate }}
+        run: |
+          set -euo pipefail
+          ARGS=(
+            --has-future-kickoffs "$INPUT_HAS_FUTURE"
+            --fri-sat-slate "$INPUT_FRI_SAT"
+            --runs-json reports/season-readiness-run-hints.json
+            --report-dir reports
+          )
+          if [ -n "${INPUT_AS_OF:-}" ]; then
+            ARGS+=(--as-of "$INPUT_AS_OF")
+          fi
+          echo "PHASE_A_PLUS_SCHEDULE_ENABLED=${PHASE_A_PLUS_SCHEDULE_ENABLED}"
+          npx tsx apps/jobs/check-season-readiness-missing-run.ts "${ARGS[@]}"
+
+      - name: Upload missing-run artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: season-readiness-missing-run-manual
+          path: |
+            reports/season-readiness-missing-run-*.json
+            reports/season-readiness-run-hints.json
+            reports/season-readiness-recent-runs.json
+          if-no-files-found: warn
+
+      - name: Summary
+        if: always()
+        run: |
+          echo "============================================"
+          echo "SEASON READINESS MISSING-RUN CHECK"
+          echo "============================================"
+          echo "PHASE_A_PLUS_SCHEDULE_ENABLED=false"
+          echo "status: ${{ job.status }}"
+          echo "mode: READ_ONLY metadata + local evaluator"
+          echo "schedule: DISABLED until enablement ACCEPT"
+          echo "============================================"

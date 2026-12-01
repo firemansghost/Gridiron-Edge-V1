@@ -1,8 +1,9 @@
-# Phase A — Manual READ-ONLY 2026 operational season readiness audit.
-# workflow_dispatch ONLY — no schedule, push, or pull_request.
+# Phase A / A+ — Manual READ-ONLY 2026 operational season readiness audit + alert plan.
+# workflow_dispatch ONLY — schedule intentionally DISABLED (PHASE_A_PLUS_SCHEDULE_ENABLED=false).
 # SELECT + version-controlled config only. Never mutates production.
 # Exit 0 on successful audit even when FAIL/MISSED flags are present (loud in artifact).
 # Exit != 0 only on tool/DB/config errors.
+# Notification delivery failure must not fail the audit job.
 
 name: Audit 2026 Season Readiness (Manual, Read Only)
 
@@ -24,9 +25,20 @@ on:
         required: false
         type: string
         default: ''
+      notify_mode:
+        description: 'Alert notify mode: dry_run (default) | artifact_only | deliver_github'
+        required: false
+        type: string
+        default: 'dry_run'
+  # schedule:  # DISABLED until separate enablement ACCEPT (PHASE_A_PLUS_SCHEDULE_ENABLED=false)
+  #   - cron: '0 15 * * 1'   # Mon 09:00 CT ≈ 15:00 UTC (CST) — confirm DST before enablement
+  #   - cron: '0 14 * * *'   # daily 08:00 CT championship — gated by cadence decision / flag
+  # Narrow Stage C/D pulses MUST NOT rely on exact GHA cron — use external-clock workflow_dispatch.
 
 permissions:
   contents: read
+  issues: write
+  actions: read
 
 concurrency:
   group: audit-season-readiness-2026-${{ inputs.season }}
@@ -35,10 +47,11 @@ concurrency:
 jobs:
   audit:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     env:
       DATABASE_URL: ${{ secrets.DIRECT_URL }}
       DIRECT_URL: ${{ secrets.DIRECT_URL }}
+      PHASE_A_PLUS_SCHEDULE_ENABLED: 'false'
 
     steps:
       - name: Checkout repository
@@ -54,11 +67,14 @@ jobs:
         env:
           INPUT_SEASON: ${{ inputs.season }}
           INPUT_AS_OF: ${{ inputs.as_of }}
+          INPUT_NOTIFY_MODE: ${{ inputs.notify_mode }}
         run: |
           set -euo pipefail
           SEASON="$INPUT_SEASON"
           echo "season_input=${SEASON}"
           echo "as_of_input=${INPUT_AS_OF:-<default-now>}"
+          echo "notify_mode=${INPUT_NOTIFY_MODE:-dry_run}"
+          echo "PHASE_A_PLUS_SCHEDULE_ENABLED=${PHASE_A_PLUS_SCHEDULE_ENABLED}"
           echo "mode=READ_ONLY"
           if [ "$SEASON" != "2026" ]; then
             echo "::error::season must equal 2026 (got ${SEASON})"
@@ -74,6 +90,7 @@ jobs:
           echo "database mutations: not invoked"
           echo "ratings/odds/bets/scores/shadow writes/migrations: not invoked"
           echo "read-only boundary: audit CLI SELECT-only + version-controlled config"
+          echo "schedule: DISABLED (commented cron only; enablement requires separate ACCEPT)"
 
       - name: Install dependencies
         run: npm ci
@@ -82,6 +99,7 @@ jobs:
         run: npm run prisma:generate
 
       - name: Audit 2026 season readiness (read-only)
+        id: audit
         env:
           INPUT_SEASON: ${{ inputs.season }}
           INPUT_AS_OF: ${{ inputs.as_of }}
@@ -96,8 +114,33 @@ jobs:
             ARGS+=(--expected-main-sha "$INPUT_EXPECTED_MAIN_SHA")
           fi
           npx tsx apps/jobs/audit-season-readiness-2026.ts "${ARGS[@]}"
+          REPORT="$(ls -1t reports/season-readiness-2026-*.json | head -n 1)"
+          echo "report_path=${REPORT}" >> "$GITHUB_OUTPUT"
 
-      - name: Upload season readiness audit reports
+      - name: Phase A+ alert plan / notify (non-blocking on delivery failure)
+        if: always() && steps.audit.outcome == 'success'
+        env:
+          INPUT_NOTIFY_MODE: ${{ inputs.notify_mode }}
+          REPORT_PATH: ${{ steps.audit.outputs.report_path }}
+        run: |
+          set -euo pipefail
+          MODE="${INPUT_NOTIFY_MODE:-dry_run}"
+          ARGS=(--report "$REPORT_PATH" --state-dir reports/ops-alerts --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}")
+          case "$MODE" in
+            deliver_github)
+              ARGS+=(--deliver-github)
+              ;;
+            artifact_only|dry_run|*)
+              ARGS+=(--dry-run)
+              ;;
+          esac
+          # Delivery failure is recorded in artifacts; this step stays green for audit independence.
+          npx tsx apps/jobs/notify-season-readiness-alerts.ts "${ARGS[@]}" || {
+            echo "::warning::notify CLI returned non-zero — recording as notify tool error annotation"
+            echo "notification_tool_error=1" >> "$GITHUB_OUTPUT"
+          }
+
+      - name: Upload season readiness audit + alert artifacts
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -105,6 +148,7 @@ jobs:
           path: |
             reports/season-readiness-2026-*.json
             reports/season-readiness-2026-*.md
+            reports/ops-alerts/**
           if-no-files-found: warn
 
       - name: Summary
@@ -117,7 +161,10 @@ jobs:
           echo "as_of: ${{ inputs.as_of }}"
           echo "status: ${{ job.status }}"
           echo "mode: READ_ONLY — no production mutations"
+          echo "PHASE_A_PLUS_SCHEDULE_ENABLED=false"
+          echo "notify_mode: ${{ inputs.notify_mode }}"
           echo "findings: PASS/WARN/FAIL/MISSED/UNVERIFIED in artifact"
+          echo "alerts: page/digest/recovery plan in reports/ops-alerts"
           echo "secrets used (names only): DIRECT_URL"
-          echo "prohibited: CFBD, Odds API, ratings writes, odds writes, bets, scores, shadow captures, migrations, mutations"
+          echo "prohibited: CFBD, Odds API, ratings writes, odds writes, bets, scores, shadow captures, migrations, mutations, live schedule"
           echo "============================================"
