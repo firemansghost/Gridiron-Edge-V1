@@ -1,7 +1,9 @@
 # Phase A — Season readiness audit (read-only)
 
-**Status:** implemented on branch `cursor/phase-a-season-readiness-audit-f998`  
-**Base:** `main` @ `d47332a…`
+**Status:** implemented — PR https://github.com/firemansghost/Gridiron-Edge-V1/pull/294  
+**Branch:** `cursor/phase-a-season-readiness-audit-f998` @ `c0f1fec…`  
+**Base:** `main` @ `d47332a…`  
+**Independent ACCEPT:** ACCEPT / MERGE_OK (store: `internal/phase-a-season-readiness-audit-acceptance.md`)
 
 ## Deliverables
 | Path | Role |
