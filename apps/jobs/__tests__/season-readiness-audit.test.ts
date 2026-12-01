@@ -4,6 +4,7 @@
  */
 
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import {
   ACTIVE_WEEK_CONFIG_RELATIVE_PATH,
@@ -11,6 +12,7 @@ import {
   MARKET_FRESHNESS_ENFORCE_HOURS,
   auditSeasonReadiness,
   formatSeasonReadinessMarkdown,
+  loadAutomationReportHintsFromDisk,
   parseActiveWeekConfig,
   parseSeasonReadinessArgs,
   type ActiveWeekConfig,
@@ -1209,9 +1211,47 @@ describe('season-readiness-audit Bobby hardenings', () => {
         lifecycleReceipt: { completedThroughWeek: 13 },
       }
     );
-    expect(
-      report.findings.find((f) => f.id === 'green_noop_unverified')?.status
-    ).toBe('UNVERIFIED');
+    const unverified = report.findings.find(
+      (f) => f.id === 'green_noop_unverified'
+    );
+    expect(unverified?.status).toBe('UNVERIFIED');
+    expect(unverified?.evidence.actionableLookup).toMatchObject({
+      workflow: 'run-generic-shadow-t30-automation-v1-scheduled-2026.yml',
+    });
+  });
+
+  it('loads scheduled-cycle receipts that use observedTimestamp + mutationTargetsInvoked', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'season-readiness-hints-'));
+    try {
+      const reportsDir = path.join(tmp, 'reports');
+      fs.mkdirSync(reportsDir);
+      fs.writeFileSync(
+        path.join(
+          reportsDir,
+          'generic-shadow-t30-automation-v1-2026-2026-week-10-SCHEDULED-CYCLE.json'
+        ),
+        JSON.stringify({
+          week: 10,
+          outcome: 'NO_ACTION',
+          observedTimestamp: '2026-11-29T01:37:48.000Z',
+          providerCallsAttempted: 0,
+          mutationTargetsInvoked: [],
+          closingRowsInserted: 0,
+        })
+      );
+      const loaded = loadAutomationReportHintsFromDisk(tmp);
+      expect(loaded).not.toBeNull();
+      expect(loaded!.reports).toHaveLength(1);
+      expect(loaded!.reports[0]).toMatchObject({
+        activeWeek: 10,
+        outcome: 'NO_ACTION',
+        observedAt: '2026-11-29T01:37:48.000Z',
+        providerCalls: 0,
+        mutationsInvoked: false,
+      });
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });
 
