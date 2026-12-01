@@ -1,6 +1,14 @@
 /**
  * Phase A — Read-only 2026 operational season readiness audit (pure logic).
  *
+ * Version 2 hardenings (Bobby 12):
+ * 1) schedule expectations  2) ratings lifecycle receipt
+ * 3) Stage C vs D separate  4) in-window ≠ MISSED
+ * 5) SHA checks separate    6) automationReports wire or UNVERIFIED
+ * 7) official-card absence classes  8) shadow integrity beyond COMPLETE
+ * 9) post-kickoff score grace  10) both team sides/fields
+ * 11) market freshness vs deadline  12) --as-of honesty
+ *
  * No Prisma import. No mutations. No provider calls.
  * Findings use PASS | WARN | FAIL | MISSED | UNVERIFIED with evidence.
  */
@@ -8,16 +16,20 @@
 import * as fs from 'fs';
 import * as path from 'path';
 
-export const SEASON_READINESS_AUDIT_VERSION = 1 as const;
+export const SEASON_READINESS_AUDIT_VERSION = 2 as const;
 export const SEASON_READINESS_AUDIT_SEASON = 2026 as const;
 export const OFFICIAL_STRATEGY_TAG = 'official_flat_100' as const;
 export const CORE_RATINGS_MODEL = 'v1' as const;
 export const CORE_RATINGS_SOURCE = 'core_v1_lifecycle' as const;
 export const MARKET_STALE_SECONDS = 1800 as const;
+/** Enforce 1800s market freshness only inside this many hours of earliest active kickoff. */
+export const MARKET_FRESHNESS_ENFORCE_HOURS = 6 as const;
 export const STAGE_C_OPEN_MINUTES = 45 as const;
 export const STAGE_C_CLOSE_MINUTES = 35 as const;
 export const STAGE_D_MINUTES = 30 as const;
 export const STAGE_D_LOOKBACK_DAYS = 7 as const;
+/** Scores missing within this many hours of kickoff → WARN; after → FAIL. */
+export const SCORE_GRACE_HOURS = 6 as const;
 
 export const SHADOW_ALLOWLIST = [
   'core_v1_shadow_baseline_v1',
@@ -31,6 +43,7 @@ export const W10_INTEGRITY_LEDGER_RELATIVE_PATH =
   'research/generic-shadow/GENERIC_SHADOW_W10_INTEGRITY_DISPOSITION_20261103.json' as const;
 
 export type FindingStatus = 'PASS' | 'WARN' | 'FAIL' | 'MISSED' | 'UNVERIFIED';
+export type AsOfSource = 'operator' | 'wall_clock';
 
 export interface Finding {
   id: string;
@@ -56,6 +69,8 @@ export interface ReadinessGameRow {
   status: string;
   homeScore: number | null;
   awayScore: number | null;
+  homeTeamId?: string | null;
+  awayTeamId?: string | null;
 }
 
 export interface ReadinessTeamGameStatRow {
@@ -64,6 +79,7 @@ export interface ReadinessTeamGameStatRow {
   week: number;
   teamId: string;
   epaOff: number | null;
+  epaDef?: number | null;
 }
 
 export interface ReadinessBetRow {
@@ -84,6 +100,12 @@ export interface ReadinessRatingsFingerprint {
   maxUpdatedAt: Date | string | null;
 }
 
+export interface RatingsLifecycleReceipt {
+  completedThroughWeek: number;
+  sourcePath?: string | null;
+  committedAt?: Date | string | null;
+}
+
 export interface ReadinessShadowCaptureRun {
   id: string;
   season: number;
@@ -94,6 +116,17 @@ export interface ReadinessShadowCaptureRun {
   repoCommitSha: string;
   totalGames: number;
   availableCount: number;
+  unavailableCount?: number;
+}
+
+/** Shadow predictions used to scope Stage C/D (not every FBS game). */
+export interface ReadinessShadowPredictionRow {
+  gameId: string;
+  week: number;
+  kickoffTimestamp: Date | string;
+  captureRunId: string;
+  modelDefinitionId: string;
+  predictionStatus?: string;
 }
 
 export interface ReadinessClosingCoverageRow {
@@ -126,6 +159,7 @@ export interface SeasonReadinessReadStore {
   loadOfficialBets(season: number): Promise<ReadinessBetRow[]>;
   loadCoreRatingsFingerprint(season: number): Promise<ReadinessRatingsFingerprint | null>;
   loadShadowCaptureRuns(season: number): Promise<ReadinessShadowCaptureRun[]>;
+  loadShadowPredictions(season: number): Promise<ReadinessShadowPredictionRow[]>;
   loadClosingCoverageForGames(gameIds: string[]): Promise<ReadinessClosingCoverageRow[]>;
   loadMarketFreshness(season: number, week: number): Promise<ReadinessMarketFreshnessRow[]>;
 }
@@ -133,11 +167,16 @@ export interface SeasonReadinessReadStore {
 export interface SeasonReadinessAuditInput {
   season: number;
   asOf: Date;
+  /** Honesty: operator-supplied --as-of vs wall clock default. */
+  asOfSource: AsOfSource;
   activeWeekConfig: ActiveWeekConfig;
   integrityLedgerPresent: boolean;
   integrityHeldModelIds: string[];
   expectedMainSha?: string | null;
   automationReports?: AutomationReportHint[];
+  /** How automation reports were obtained (or null if none). */
+  automationReportsSource?: string | null;
+  lifecycleReceipt?: RatingsLifecycleReceipt | null;
   repoRoot?: string;
 }
 
@@ -161,6 +200,7 @@ export interface SeasonReadinessAuditReport {
   mode: 'READ_ONLY';
   season: number;
   asOf: string;
+  asOfSource: AsOfSource;
   asOfAmericaChicagoLabel: string;
   activeWeek: ActiveWeekConfig;
   weekInventories: WeekInventory[];
@@ -261,6 +301,97 @@ export function loadIntegrityHeldModelIds(repoRoot: string): string[] {
   return [...held].sort();
 }
 
+/**
+ * Best-effort load of Core V1 lifecycle COMMIT receipt from reports/.
+ * Returns null when absent (ratings check stays heuristic + UNVERIFIED receipt).
+ */
+export function loadRatingsLifecycleReceiptFromDisk(
+  repoRoot: string
+): RatingsLifecycleReceipt | null {
+  const reportsDir = path.join(repoRoot, 'reports');
+  if (!fs.existsSync(reportsDir)) return null;
+  const files = fs
+    .readdirSync(reportsDir)
+    .filter(
+      (f) =>
+        /^core-v1-lifecycle-2026-through-week-\d+-commit\.json$/i.test(f) ||
+        /^core-v1-lifecycle-2026-through-week-\d+-COMMIT\.json$/.test(f)
+    )
+    .sort();
+  if (files.length === 0) return null;
+  const latest = files[files.length - 1];
+  const full = path.join(reportsDir, latest);
+  try {
+    const raw = JSON.parse(fs.readFileSync(full, 'utf8')) as Record<string, unknown>;
+    const week = Number(raw.completedThroughWeek);
+    if (!Number.isInteger(week) || week < 0) return null;
+    return {
+      completedThroughWeek: week,
+      sourcePath: path.join('reports', latest),
+      committedAt:
+        typeof raw.committedAt === 'string'
+          ? raw.committedAt
+          : typeof raw.generatedAt === 'string'
+            ? raw.generatedAt
+            : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Best-effort load of recent T-30 automation report hints from reports/.
+ */
+export function loadAutomationReportHintsFromDisk(
+  repoRoot: string
+): { reports: AutomationReportHint[]; source: string } | null {
+  const reportsDir = path.join(repoRoot, 'reports');
+  if (!fs.existsSync(reportsDir)) return null;
+  const files = fs
+    .readdirSync(reportsDir)
+    .filter((f) => /^generic-shadow-t30-automation-v1-2026-.*\.json$/i.test(f))
+    .sort();
+  if (files.length === 0) return null;
+  const hints: AutomationReportHint[] = [];
+  for (const f of files.slice(-5)) {
+    try {
+      const raw = JSON.parse(
+        fs.readFileSync(path.join(reportsDir, f), 'utf8')
+      ) as Record<string, unknown>;
+      const week = Number(raw.activeWeek ?? raw.week);
+      const outcome = String(
+        raw.outcome ?? raw.status ?? raw.result ?? 'unknown'
+      );
+      const observedAt =
+        (typeof raw.generatedAt === 'string' && raw.generatedAt) ||
+        (typeof raw.observedAt === 'string' && raw.observedAt) ||
+        (typeof raw.asOf === 'string' && raw.asOf) ||
+        null;
+      if (!Number.isInteger(week) || !observedAt) continue;
+      hints.push({
+        observedAt,
+        outcome,
+        activeWeek: week,
+        providerCalls:
+          typeof raw.providerCalls === 'number' ? raw.providerCalls : undefined,
+        mutationsInvoked:
+          typeof raw.mutationsInvoked === 'boolean'
+            ? raw.mutationsInvoked
+            : undefined,
+        source: path.join('reports', f),
+      });
+    } catch {
+      // skip unreadable
+    }
+  }
+  if (hints.length === 0) return null;
+  return {
+    reports: hints,
+    source: 'reports/generic-shadow-t30-automation-v1-2026-*.json',
+  };
+}
+
 function scored(g: ReadinessGameRow): boolean {
   return g.homeScore != null && g.awayScore != null;
 }
@@ -349,13 +480,17 @@ function summarize(findings: Finding[]) {
 export function parseSeasonReadinessArgs(argv: string[]): {
   season: number;
   asOf: Date | null;
+  asOfProvided: boolean;
   expectedMainSha: string | null;
   reportDir: string;
+  automationReportsPath: string | null;
 } {
   let season: number = SEASON_READINESS_AUDIT_SEASON;
   let asOf: Date | null = null;
+  let asOfProvided = false;
   let expectedMainSha: string | null = null;
   let reportDir = 'reports';
+  let automationReportsPath: string | null = null;
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     const next = argv[i + 1];
@@ -364,6 +499,7 @@ export function parseSeasonReadinessArgs(argv: string[]): {
       i += 1;
     } else if (a === '--as-of' && next) {
       asOf = new Date(next);
+      asOfProvided = true;
       i += 1;
     } else if (a === '--expected-main-sha' && next) {
       expectedMainSha = next;
@@ -371,9 +507,29 @@ export function parseSeasonReadinessArgs(argv: string[]): {
     } else if (a === '--report-dir' && next) {
       reportDir = next;
       i += 1;
+    } else if (a === '--automation-reports' && next) {
+      automationReportsPath = next;
+      i += 1;
     }
   }
-  return { season, asOf, expectedMainSha, reportDir };
+  return {
+    season,
+    asOf,
+    asOfProvided,
+    expectedMainSha,
+    reportDir,
+    automationReportsPath,
+  };
+}
+
+function stageWindows(kickoff: Date | string) {
+  const k = toDate(kickoff).getTime();
+  return {
+    kickoffMs: k,
+    stageCOpen: k - STAGE_C_OPEN_MINUTES * 60_000,
+    stageCClose: k - STAGE_C_CLOSE_MINUTES * 60_000,
+    stageDAt: k - STAGE_D_MINUTES * 60_000,
+  };
 }
 
 /**
@@ -388,18 +544,36 @@ export async function auditSeasonReadiness(
     throw new Error(`season must be ${SEASON_READINESS_AUDIT_SEASON}`);
   }
 
-  const [games, tgs, bets, ratings, shadowRuns] = await Promise.all([
-    store.loadGames(season),
-    store.loadTeamGameStats(season),
-    store.loadOfficialBets(season),
-    store.loadCoreRatingsFingerprint(season),
-    store.loadShadowCaptureRuns(season),
-  ]);
+  const [games, tgs, bets, ratings, shadowRuns, shadowPredictions] =
+    await Promise.all([
+      store.loadGames(season),
+      store.loadTeamGameStats(season),
+      store.loadOfficialBets(season),
+      store.loadCoreRatingsFingerprint(season),
+      store.loadShadowCaptureRuns(season),
+      store.loadShadowPredictions(season),
+    ]);
 
   const weekInventories = buildWeekInventories(games, tgs, bets, asOf);
   const findings: Finding[] = [];
   const asOfMs = asOf.getTime();
   const activeWeek = activeWeekConfig.week;
+
+  // 12) --as-of honesty (always emit)
+  findings.push({
+    id: 'as_of_honesty',
+    check: 'as_of_honesty',
+    status: 'PASS',
+    message:
+      input.asOfSource === 'operator'
+        ? `asOf is operator-supplied (--as-of); not wall clock`
+        : `asOf is wall-clock default at audit start`,
+    evidence: {
+      asOfSource: input.asOfSource,
+      asOf: asOf.toISOString(),
+      asOfAmericaChicagoLabel: formatAmericaChicagoLabel(asOf),
+    },
+  });
 
   const activeWeekGames = games.filter((g) => g.week === activeWeek);
   const activeFuture = activeWeekGames.filter((g) => kickoffMs(g) > asOfMs);
@@ -470,14 +644,22 @@ export async function auditSeasonReadiness(
     });
   }
 
-  // 2) Missing schedules for next slate
+  // 1b) Schedule expectations — only active/next prospective required
+  const expectedWeeks = new Set<number>();
+  expectedWeeks.add(activeWeek);
+  if (nextProspectiveWeek != null) expectedWeeks.add(nextProspectiveWeek);
+  const beyondHorizon = weeksWithFuture.filter((w) => !expectedWeeks.has(w));
   if (nextProspectiveWeek == null) {
     findings.push({
       id: 'next_slate_missing',
       check: 'missing_schedules',
       status: 'FAIL',
       message: 'No future kickoffs found in DB for any week',
-      evidence: { asOf: asOf.toISOString(), weeksPresent: weekInventories.map((w) => w.week) },
+      evidence: {
+        asOf: asOf.toISOString(),
+        weeksPresent: weekInventories.map((w) => w.week),
+        expectedWeeks: [...expectedWeeks],
+      },
     });
   } else {
     const nextInv = weekInventories.find((w) => w.week === nextProspectiveWeek);
@@ -487,34 +669,67 @@ export async function auditSeasonReadiness(
       status: nextInv && nextInv.games > 0 ? 'PASS' : 'FAIL',
       message:
         nextInv && nextInv.games > 0
-          ? `Next prospective week ${nextProspectiveWeek} has ${nextInv.games} games`
+          ? `Next prospective week ${nextProspectiveWeek} has ${nextInv.games} games (expected slate)`
           : `Next prospective week ${nextProspectiveWeek} missing games`,
-      evidence: { nextProspectiveWeek, inventory: nextInv || null },
+      evidence: {
+        nextProspectiveWeek,
+        expectedWeeks: [...expectedWeeks],
+        beyondHorizonWeeks: beyondHorizon,
+        inventory: nextInv || null,
+        note: 'Weeks beyond next prospective are out of schedule-expectation scope',
+      },
     });
+    if (beyondHorizon.length > 0) {
+      findings.push({
+        id: 'schedule_beyond_horizon',
+        check: 'schedule_expectations',
+        status: 'PASS',
+        message: `Future weeks beyond expected slate noted but not required: ${beyondHorizon.join(', ')}`,
+        evidence: { beyondHorizon, expectedWeeks: [...expectedWeeks] },
+      });
+    }
   }
 
-  // 3) Missing scores for past kickoffs
+  // 9) Missing scores with post-kickoff grace
+  const graceMs = SCORE_GRACE_HOURS * 60 * 60 * 1000;
   const unscoredPast = games.filter(
     (g) => kickoffMs(g) <= asOfMs && !scored(g)
   );
+  const unscoredPastGrace = unscoredPast.filter(
+    (g) => asOfMs - kickoffMs(g) <= graceMs
+  );
+  const unscoredPastLate = unscoredPast.filter(
+    (g) => asOfMs - kickoffMs(g) > graceMs
+  );
+  const scoreStatus: FindingStatus =
+    unscoredPastLate.length > 0
+      ? 'FAIL'
+      : unscoredPastGrace.length > 0
+        ? 'WARN'
+        : 'PASS';
   findings.push({
     id: 'missing_scores',
     check: 'missing_scores',
-    status: unscoredPast.length === 0 ? 'PASS' : 'FAIL',
+    status: scoreStatus,
     message:
-      unscoredPast.length === 0
-        ? 'All past kickoffs have scores'
-        : `${unscoredPast.length} past kickoffs missing scores`,
+      scoreStatus === 'PASS'
+        ? 'All past kickoffs have scores (or none past)'
+        : scoreStatus === 'WARN'
+          ? `${unscoredPastGrace.length} past kickoffs unscored within ${SCORE_GRACE_HOURS}h grace`
+          : `${unscoredPastLate.length} past kickoffs missing scores after ${SCORE_GRACE_HOURS}h grace`,
     evidence: {
-      count: unscoredPast.length,
+      graceHours: SCORE_GRACE_HOURS,
+      withinGraceCount: unscoredPastGrace.length,
+      pastGraceCount: unscoredPastLate.length,
       byWeek: weekInventories
         .filter((w) => w.pastKickoffsUnscored > 0)
         .map((w) => ({ week: w.week, unscored: w.pastKickoffsUnscored })),
-      sampleGameIds: unscoredPast.slice(0, 10).map((g) => g.id),
+      samplePastGrace: unscoredPastLate.slice(0, 10).map((g) => g.id),
+      sampleWithinGrace: unscoredPastGrace.slice(0, 10).map((g) => g.id),
     },
   });
 
-  // 4) Missing TeamGameStat / EPA on scored games
+  // 10) Missing TeamGameStat / EPA — both team sides + fields
   const tgsByGame = new Map<string, ReadinessTeamGameStatRow[]>();
   for (const row of tgs) {
     const list = tgsByGame.get(row.gameId) || [];
@@ -522,31 +737,67 @@ export async function auditSeasonReadiness(
     tgsByGame.set(row.gameId, list);
   }
   const scoredGames = games.filter(scored);
-  const missingTgs: string[] = [];
-  const missingEpa: string[] = [];
+  const missingHome: string[] = [];
+  const missingAway: string[] = [];
+  const missingEpaOff: string[] = [];
+  const missingEpaDef: string[] = [];
+  const missingTeamIds: string[] = [];
   for (const g of scoredGames) {
     const rows = tgsByGame.get(g.id) || [];
-    if (rows.length < 2) missingTgs.push(g.id);
-    if (rows.filter((r) => r.epaOff != null).length < 2) missingEpa.push(g.id);
+    const byTeam = new Map(rows.map((r) => [r.teamId, r]));
+    if (g.homeTeamId) {
+      const home = byTeam.get(g.homeTeamId);
+      if (!home) missingHome.push(g.id);
+      else {
+        if (home.epaOff == null) missingEpaOff.push(`${g.id}:home`);
+        if (home.epaDef == null) missingEpaDef.push(`${g.id}:home`);
+      }
+    } else {
+      missingTeamIds.push(g.id);
+      if (rows.length < 2) missingHome.push(g.id);
+    }
+    if (g.awayTeamId) {
+      const away = byTeam.get(g.awayTeamId);
+      if (!away) missingAway.push(g.id);
+      else {
+        if (away.epaOff == null) missingEpaOff.push(`${g.id}:away`);
+        if (away.epaDef == null) missingEpaDef.push(`${g.id}:away`);
+      }
+    } else if (!g.homeTeamId) {
+      // already counted above for row-count fallback
+    } else {
+      missingTeamIds.push(g.id);
+      if (rows.length < 2) missingAway.push(g.id);
+    }
   }
+  const tgsFail =
+    missingHome.length +
+      missingAway.length +
+      missingEpaOff.length +
+      missingEpaDef.length >
+    0;
   findings.push({
     id: 'missing_team_game_stats_epa',
     check: 'missing_stats_epa',
-    status: missingTgs.length === 0 && missingEpa.length === 0 ? 'PASS' : 'FAIL',
-    message:
-      missingTgs.length === 0 && missingEpa.length === 0
-        ? 'Scored games have TeamGameStat rows with epa_off'
-        : `${missingTgs.length} scored games missing TGS completeness; ${missingEpa.length} missing epa_off`,
+    status: tgsFail ? 'FAIL' : 'PASS',
+    message: tgsFail
+      ? `TGS/EPA incomplete: missingHome=${missingHome.length} missingAway=${missingAway.length} missingEpaOff=${missingEpaOff.length} missingEpaDef=${missingEpaDef.length}`
+      : 'Scored games have home+away TeamGameStat rows with epa_off and epa_def',
     evidence: {
       scoredGames: scoredGames.length,
-      missingTgsCount: missingTgs.length,
-      missingEpaCount: missingEpa.length,
-      sampleMissingTgs: missingTgs.slice(0, 10),
-      sampleMissingEpa: missingEpa.slice(0, 10),
+      missingHomeCount: missingHome.length,
+      missingAwayCount: missingAway.length,
+      missingEpaOffCount: missingEpaOff.length,
+      missingEpaDefCount: missingEpaDef.length,
+      gamesMissingTeamIds: missingTeamIds.slice(0, 10),
+      sampleMissingHome: missingHome.slice(0, 10),
+      sampleMissingAway: missingAway.slice(0, 10),
+      sampleMissingEpaOff: missingEpaOff.slice(0, 10),
+      sampleMissingEpaDef: missingEpaDef.slice(0, 10),
     },
   });
 
-  // 5) Ungraded official bets when scores present
+  // 5+7) Ungraded official bets + official-card absence classes
   const betsByGame = new Map<string, ReadinessBetRow[]>();
   for (const b of bets.filter((x) => x.strategyTag === OFFICIAL_STRATEGY_TAG)) {
     const list = betsByGame.get(b.gameId) || [];
@@ -589,11 +840,89 @@ export async function auditSeasonReadiness(
     },
   });
 
-  // 6) Stale ratings vs max final week
+  // Official-card absence classes for completed weeks
+  const completedWeeks = weekInventories.filter(
+    (w) => w.games > 0 && w.futureGames === 0 && w.scored === w.games
+  );
+  const weeksWithCards = new Set(
+    weekInventories.filter((w) => w.officialBets > 0).map((w) => w.week)
+  );
+  const absentClasses: Array<Record<string, unknown>> = [];
+  for (const w of completedWeeks) {
+    if (w.officialBets > 0) continue;
+    const neighborsHaveCards =
+      weeksWithCards.has(w.week - 1) || weeksWithCards.has(w.week + 1);
+    const klass = neighborsHaveCards
+      ? 'official_card_gap'
+      : 'official_card_absent_no_neighbors';
+    absentClasses.push({
+      week: w.week,
+      class: klass,
+      scored: w.scored,
+      officialBets: w.officialBets,
+    });
+  }
+  // Active week with futures and zero official bets → expected-card missing
+  const activeInv = weekInventories.find((w) => w.week === activeWeek);
+  if (activeInv && activeInv.futureGames > 0 && activeInv.officialBets === 0) {
+    absentClasses.push({
+      week: activeWeek,
+      class: 'official_card_missing_active_slate',
+      futureGames: activeInv.futureGames,
+      officialBets: 0,
+    });
+  }
+  const gapCount = absentClasses.filter(
+    (c) =>
+      c.class === 'official_card_gap' ||
+      c.class === 'official_card_missing_active_slate'
+  ).length;
+  findings.push({
+    id: 'official_card_absence_classes',
+    check: 'official_card_absence',
+    status:
+      gapCount > 0 ? 'WARN' : absentClasses.length > 0 ? 'PASS' : 'PASS',
+    message:
+      gapCount > 0
+        ? `${gapCount} official-card absence class(es) need operator attention`
+        : absentClasses.length > 0
+          ? 'Official-card absences classified; no neighbor-gap/active-slate misses'
+          : 'No official-card absence classes to report',
+    evidence: { classes: absentClasses },
+  });
+
+  // 2) Stale ratings + lifecycle receipt
   const finalWeeks = [
     ...new Set(games.filter(isFinal).map((g) => g.week)),
   ].sort((a, b) => a - b);
   const maxFinalWeek = finalWeeks.length ? finalWeeks[finalWeeks.length - 1] : null;
+  const receipt = input.lifecycleReceipt || null;
+  if (receipt) {
+    const lag =
+      maxFinalWeek != null && receipt.completedThroughWeek < maxFinalWeek;
+    findings.push({
+      id: 'ratings_lifecycle_receipt',
+      check: 'stale_ratings',
+      status: lag ? 'FAIL' : 'PASS',
+      message: lag
+        ? `Lifecycle receipt completedThroughWeek=${receipt.completedThroughWeek} lags maxFinalWeek=${maxFinalWeek}`
+        : `Lifecycle receipt completedThroughWeek=${receipt.completedThroughWeek} covers maxFinalWeek=${maxFinalWeek}`,
+      evidence: {
+        receipt,
+        maxFinalWeek,
+      },
+    });
+  } else {
+    findings.push({
+      id: 'ratings_lifecycle_receipt_missing',
+      check: 'stale_ratings',
+      status: 'UNVERIFIED',
+      message:
+        'No Core V1 lifecycle COMMIT receipt in reports/; using updatedAt heuristic only',
+      evidence: { maxFinalWeek, lookedFor: 'reports/core-v1-lifecycle-2026-through-week-*-COMMIT.json' },
+    });
+  }
+
   if (!ratings || ratings.rowCount === 0) {
     findings.push({
       id: 'ratings_missing',
@@ -610,10 +939,7 @@ export async function auditSeasonReadiness(
       message: 'Ratings present but no final/scored weeks to compare',
       evidence: { ratings },
     });
-  } else {
-    // Heuristic: ratings updatedAt should be on/after the last final week's latest kickoff day.
-    // Without an explicit completed_through field, lag is inferred when maxFinalWeek has
-    // complete scores/EPA but ratings maxUpdatedAt precedes that week's earliest kickoff.
+  } else if (!receipt) {
     const maxFinalInv = weekInventories.find((w) => w.week === maxFinalWeek);
     const ratingsUpdated = ratings.maxUpdatedAt
       ? toDate(ratings.maxUpdatedAt).getTime()
@@ -633,8 +959,8 @@ export async function auditSeasonReadiness(
       check: 'stale_ratings',
       status: stale ? 'FAIL' : 'PASS',
       message: stale
-        ? `Ratings appear stale vs completed final week ${maxFinalWeek}`
-        : `Ratings fingerprint present for completed-through week ${maxFinalWeek}`,
+        ? `Ratings appear stale vs completed final week ${maxFinalWeek} (heuristic)`
+        : `Ratings fingerprint present for completed-through week ${maxFinalWeek} (heuristic)`,
       evidence: {
         maxFinalWeek,
         completeFinal,
@@ -643,16 +969,21 @@ export async function auditSeasonReadiness(
         weekEarliestKickoff: maxFinalInv?.earliestKickoff || null,
         modelVersion: ratings.modelVersion,
         dataSource: ratings.dataSource,
+        heuristic: true,
       },
     });
   }
 
-  // 7) Missing research cohorts for active week with future games
+  // 8) Research cohorts + shadow integrity beyond COMPLETE
+  const allowlistRuns = shadowRuns.filter((r) =>
+    (SHADOW_ALLOWLIST as readonly string[]).includes(r.modelDefinitionId)
+  );
   if (activeFuture.length > 0) {
     const missingModels: string[] = [];
     const present: Record<string, string[]> = {};
+    const integrityIssues: Array<Record<string, unknown>> = [];
     for (const modelId of SHADOW_ALLOWLIST) {
-      const runs = shadowRuns.filter(
+      const runs = allowlistRuns.filter(
         (r) =>
           r.week === activeWeek &&
           r.modelDefinitionId === modelId &&
@@ -660,6 +991,31 @@ export async function auditSeasonReadiness(
       );
       present[modelId] = runs.map((r) => r.id);
       if (runs.length === 0) missingModels.push(modelId);
+      for (const r of runs) {
+        const unavailable =
+          r.unavailableCount != null
+            ? r.unavailableCount
+            : Math.max(0, r.totalGames - r.availableCount);
+        if (r.availableCount <= 0) {
+          integrityIssues.push({
+            id: r.id,
+            modelDefinitionId: modelId,
+            issue: 'complete_but_zero_available',
+            totalGames: r.totalGames,
+            availableCount: r.availableCount,
+            unavailableCount: unavailable,
+          });
+        } else if (unavailable > 0 && r.availableCount < r.totalGames) {
+          integrityIssues.push({
+            id: r.id,
+            modelDefinitionId: modelId,
+            issue: 'partial_availability',
+            totalGames: r.totalGames,
+            availableCount: r.availableCount,
+            unavailableCount: unavailable,
+          });
+        }
+      }
     }
     findings.push({
       id: 'missing_research_cohorts',
@@ -677,6 +1033,26 @@ export async function auditSeasonReadiness(
         missingModels,
       },
     });
+    const zeroAvail = integrityIssues.filter(
+      (i) => i.issue === 'complete_but_zero_available'
+    );
+    findings.push({
+      id: 'shadow_integrity_beyond_complete',
+      check: 'shadow_integrity',
+      status:
+        zeroAvail.length > 0
+          ? 'FAIL'
+          : integrityIssues.length > 0
+            ? 'WARN'
+            : 'PASS',
+      message:
+        zeroAvail.length > 0
+          ? `${zeroAvail.length} COMPLETE shadow run(s) have zero available predictions`
+          : integrityIssues.length > 0
+            ? `${integrityIssues.length} COMPLETE shadow run(s) have partial availability`
+            : 'COMPLETE shadow cohorts have available predictions',
+      evidence: { integrityIssues },
+    });
   } else {
     findings.push({
       id: 'research_cohorts_not_applicable',
@@ -686,63 +1062,143 @@ export async function auditSeasonReadiness(
         'No future active-week games; research cohort gate not applicable at as_of',
       evidence: { activeWeek, activeFuture: 0 },
     });
+    findings.push({
+      id: 'shadow_integrity_not_applicable',
+      check: 'shadow_integrity',
+      status: 'UNVERIFIED',
+      message: 'No future active-week games; shadow integrity gate not applicable',
+      evidence: { activeWeek },
+    });
   }
 
-  // 8) Stage C/D misses — past T-30 windows in lookback without closing coverage
+  // 3+4) Stage C vs D — scoped to shadow predictions; in-window ≠ MISSED
   const lookbackMs = STAGE_D_LOOKBACK_DAYS * 24 * 60 * 60 * 1000;
-  const stageCandidates = games.filter((g) => {
-    const k = kickoffMs(g);
-    const t30 = k - STAGE_D_MINUTES * 60_000;
-    return t30 <= asOfMs && k >= asOfMs - lookbackMs;
+  const allowlistPreds = shadowPredictions.filter((p) =>
+    (SHADOW_ALLOWLIST as readonly string[]).includes(p.modelDefinitionId)
+  );
+  const predByGame = new Map<string, ReadinessShadowPredictionRow>();
+  for (const p of allowlistPreds) {
+    if (!predByGame.has(p.gameId)) predByGame.set(p.gameId, p);
+  }
+  // Candidate once Stage C has opened (not only after Stage D), within lookback of kickoff.
+  const stageCandidates = [...predByGame.values()].filter((p) => {
+    const w = stageWindows(p.kickoffTimestamp);
+    return w.stageCOpen <= asOfMs && w.kickoffMs >= asOfMs - lookbackMs;
   });
   const closing = await store.loadClosingCoverageForGames(
-    stageCandidates.map((g) => g.id)
+    stageCandidates.map((p) => p.gameId)
   );
   const closingByGame = new Set(closing.map((c) => c.gameId));
-  const missedClosings = stageCandidates.filter((g) => !closingByGame.has(g.id));
-  if (stageCandidates.length === 0) {
-    findings.push({
-      id: 'stage_cd_no_candidates',
-      check: 'stage_cd_misses',
-      status: 'PASS',
-      message: `No kickoffs with elapsed T-30 window in prior ${STAGE_D_LOOKBACK_DAYS}d`,
-      evidence: { lookbackDays: STAGE_D_LOOKBACK_DAYS },
-    });
-  } else {
-    findings.push({
-      id: 'stage_cd_misses',
-      check: 'stage_cd_misses',
-      status: missedClosings.length === 0 ? 'PASS' : 'MISSED',
-      message:
-        missedClosings.length === 0
-          ? 'Stage D closing coverage present for lookback candidates'
-          : `${missedClosings.length}/${stageCandidates.length} games missed Stage D closing coverage after T-30`,
-      evidence: {
-        candidates: stageCandidates.length,
-        covered: stageCandidates.length - missedClosings.length,
-        missed: missedClosings.slice(0, 20).map((g) => ({
-          gameId: g.id,
-          week: g.week,
-          kickoff: iso(g.date),
-          stageCWindowStart: iso(
-            new Date(kickoffMs(g) - STAGE_C_OPEN_MINUTES * 60_000)
-          ),
-          stageCWindowEnd: iso(
-            new Date(kickoffMs(g) - STAGE_C_CLOSE_MINUTES * 60_000)
-          ),
-          stageDAt: iso(new Date(kickoffMs(g) - STAGE_D_MINUTES * 60_000)),
-        })),
-        note: 'Report-only; never invent closings',
-      },
-    });
+
+  type StageBucket = {
+    inWindow: Array<Record<string, unknown>>;
+    missed: Array<Record<string, unknown>>;
+    covered: number;
+  };
+  const stageC: StageBucket = { inWindow: [], missed: [], covered: 0 };
+  const stageD: StageBucket = { inWindow: [], missed: [], covered: 0 };
+
+  for (const p of stageCandidates) {
+    const w = stageWindows(p.kickoffTimestamp);
+    const covered = closingByGame.has(p.gameId);
+    const base = {
+      gameId: p.gameId,
+      week: p.week,
+      kickoff: iso(p.kickoffTimestamp),
+      modelDefinitionId: p.modelDefinitionId,
+      stageCWindowStart: iso(new Date(w.stageCOpen)),
+      stageCWindowEnd: iso(new Date(w.stageCClose)),
+      stageDAt: iso(new Date(w.stageDAt)),
+    };
+    // Stage C
+    if (asOfMs >= w.stageCOpen && asOfMs <= w.stageCClose) {
+      if (!covered) stageC.inWindow.push(base);
+      else stageC.covered += 1;
+    } else if (asOfMs > w.stageCClose) {
+      if (covered) stageC.covered += 1;
+      else stageC.missed.push(base);
+    }
+    // Stage D — "in window" = within 5 minutes after T-30 before treating as MISSED
+    const stageDGraceEnd = w.stageDAt + 5 * 60_000;
+    if (asOfMs >= w.stageDAt && asOfMs <= stageDGraceEnd) {
+      if (!covered) stageD.inWindow.push({ ...base, note: 'within_stage_d_grace' });
+      else stageD.covered += 1;
+    } else if (asOfMs > stageDGraceEnd) {
+      if (covered) stageD.covered += 1;
+      else stageD.missed.push(base);
+    }
   }
 
-  // 9) Stale markets on active-week future games
+  function emitStage(
+    stage: 'C' | 'D',
+    bucket: StageBucket,
+    check: string
+  ) {
+    if (stageCandidates.length === 0) {
+      findings.push({
+        id: `stage_${stage.toLowerCase()}_no_candidates`,
+        check,
+        status: 'PASS',
+        message: `No allowlisted shadow predictions with elapsed Stage ${stage} in prior ${STAGE_D_LOOKBACK_DAYS}d`,
+        evidence: {
+          lookbackDays: STAGE_D_LOOKBACK_DAYS,
+          scopedTo: 'allowlisted_shadow_predictions',
+        },
+      });
+      return;
+    }
+    if (bucket.missed.length > 0) {
+      findings.push({
+        id: `stage_${stage.toLowerCase()}_misses`,
+        check,
+        status: 'MISSED',
+        message: `${bucket.missed.length} shadow-scoped games missed Stage ${stage} after window close`,
+        evidence: {
+          candidates: stageCandidates.length,
+          covered: bucket.covered,
+          missed: bucket.missed.slice(0, 20),
+          inWindow: bucket.inWindow.slice(0, 10),
+          note: 'Report-only; never invent closings; scoped to allowlisted shadow predictions',
+        },
+      });
+    } else if (bucket.inWindow.length > 0) {
+      findings.push({
+        id: `stage_${stage.toLowerCase()}_in_window`,
+        check,
+        status: 'UNVERIFIED',
+        message: `${bucket.inWindow.length} games currently in Stage ${stage} window (not MISSED)`,
+        evidence: {
+          inWindow: bucket.inWindow.slice(0, 20),
+          covered: bucket.covered,
+        },
+      });
+    } else {
+      findings.push({
+        id: `stage_${stage.toLowerCase()}_ok`,
+        check,
+        status: 'PASS',
+        message: `Stage ${stage} closing coverage present for shadow-scoped lookback candidates`,
+        evidence: {
+          candidates: stageCandidates.length,
+          covered: bucket.covered,
+        },
+      });
+    }
+  }
+  emitStage('C', stageC, 'stage_c_misses');
+  emitStage('D', stageD, 'stage_d_misses');
+
+  // 11) Market freshness vs deadline
   if (activeFuture.length > 0) {
     const freshness = await store.loadMarketFreshness(season, activeWeek);
     const byGame = new Map(freshness.map((f) => [f.gameId, f]));
+    const earliestActive = Math.min(...activeFuture.map((g) => kickoffMs(g)));
+    const hoursToKickoff =
+      (earliestActive - asOfMs) / (60 * 60 * 1000);
+    const enforceFreshness = hoursToKickoff <= MARKET_FRESHNESS_ENFORCE_HOURS;
     const stale: Array<Record<string, unknown>> = [];
     const missingMarkets: string[] = [];
+    const preDeadlineStale: Array<Record<string, unknown>> = [];
     for (const g of activeFuture) {
       const f = byGame.get(g.id);
       if (!f || !f.latestMarketTimestamp || f.lineCount === 0) {
@@ -753,34 +1209,45 @@ export async function auditSeasonReadiness(
         (asOfMs - toDate(f.latestMarketTimestamp).getTime()) / 1000
       );
       if (ageSec > MARKET_STALE_SECONDS) {
-        stale.push({
+        const row = {
           gameId: g.id,
           ageSeconds: ageSec,
           latestMarketTimestamp: iso(f.latestMarketTimestamp),
           lineCount: f.lineCount,
-        });
+        };
+        if (enforceFreshness) stale.push(row);
+        else preDeadlineStale.push(row);
       }
     }
-    const status: FindingStatus =
-      missingMarkets.length > 0
-        ? 'FAIL'
-        : stale.length > 0
-          ? 'WARN'
-          : 'PASS';
+    let status: FindingStatus = 'PASS';
+    if (missingMarkets.length > 0) status = 'FAIL';
+    else if (stale.length > 0) status = 'WARN';
+    else if (preDeadlineStale.length > 0) status = 'PASS';
     findings.push({
       id: 'stale_markets',
       check: 'stale_markets',
       status,
       message:
-        status === 'PASS'
-          ? 'Active-week future games have fresh market lines (≤1800s)'
-          : `${stale.length} stale-market games; ${missingMarkets.length} missing market lines`,
+        missingMarkets.length > 0
+          ? `${missingMarkets.length} active-week futures missing market lines`
+          : enforceFreshness
+            ? stale.length > 0
+              ? `${stale.length} stale-market games within ${MARKET_FRESHNESS_ENFORCE_HOURS}h of kickoff`
+              : 'Active-week markets fresh within deadline window'
+            : preDeadlineStale.length > 0
+              ? `Markets older than ${MARKET_STALE_SECONDS}s but outside ${MARKET_FRESHNESS_ENFORCE_HOURS}h deadline window (expected pre-window)`
+              : 'Active-week future games have market lines',
       evidence: {
         activeWeek,
         ceilingSeconds: MARKET_STALE_SECONDS,
+        enforceFreshness,
+        hoursToEarliestKickoff: Number(hoursToKickoff.toFixed(2)),
+        enforceWithinHours: MARKET_FRESHNESS_ENFORCE_HOURS,
         staleCount: stale.length,
+        preDeadlineStaleCount: preDeadlineStale.length,
         missingMarketsCount: missingMarkets.length,
         sampleStale: stale.slice(0, 10),
+        samplePreDeadlineStale: preDeadlineStale.slice(0, 10),
         sampleMissing: missingMarkets.slice(0, 10),
       },
     });
@@ -794,7 +1261,7 @@ export async function auditSeasonReadiness(
     });
   }
 
-  // 10) Integrity-held ledger visibility (W10 Elo/roster HOLD)
+  // Integrity-held ledger visibility
   if (!input.integrityLedgerPresent) {
     findings.push({
       id: 'integrity_ledger_missing',
@@ -817,7 +1284,7 @@ export async function auditSeasonReadiness(
     });
   }
 
-  // 11) SHA mismatch (optional expected vs shadow capture SHAs on active week)
+  // 5) SHA mismatch — separate check only (never folded into cohort presence)
   const expectedSha = input.expectedMainSha?.trim() || null;
   if (!expectedSha) {
     findings.push({
@@ -825,19 +1292,20 @@ export async function auditSeasonReadiness(
       check: 'sha_mismatch',
       status: 'UNVERIFIED',
       message:
-        'No --expected-main-sha provided; shadow capture SHAs listed for operator compare',
+        'No --expected-main-sha provided; shadow capture SHAs listed for operator compare (separate from cohort presence)',
       evidence: {
-        activeWeekShadowShas: shadowRuns
+        activeWeekShadowShas: allowlistRuns
           .filter((r) => r.week === activeWeek && r.status === 'COMPLETE')
           .map((r) => ({
             modelDefinitionId: r.modelDefinitionId,
             id: r.id,
             repoCommitSha: r.repoCommitSha,
           })),
+        separateFrom: 'missing_research_cohorts',
       },
     });
   } else {
-    const mismatches = shadowRuns.filter(
+    const mismatches = allowlistRuns.filter(
       (r) =>
         r.week === activeWeek &&
         r.status === 'COMPLETE' &&
@@ -858,11 +1326,12 @@ export async function auditSeasonReadiness(
           modelDefinitionId: r.modelDefinitionId,
           repoCommitSha: r.repoCommitSha,
         })),
+        separateFrom: 'missing_research_cohorts',
       },
     });
   }
 
-  // 12) Green no-op risk — automation success while active week stale
+  // 6) Green no-op — wired automationReports or explicit UNVERIFIED
   const reports = input.automationReports || [];
   if (reports.length === 0) {
     findings.push({
@@ -870,11 +1339,12 @@ export async function auditSeasonReadiness(
       check: 'green_noop_workflows',
       status: 'UNVERIFIED',
       message:
-        'No automation report hints supplied; cannot prove/disprove green no-op risk from DB alone',
+        'No automation report hints loaded; cannot prove/disprove green no-op risk from DB alone',
       evidence: {
         activeWeekStale,
+        automationReportsSource: input.automationReportsSource || null,
         limitation:
-          'Pass recent T-30 automation report summaries via input when available',
+          'Pass --automation-reports or drop reports/generic-shadow-t30-automation-v1-2026-*.json into checkout',
       },
     });
   } else if (activeWeekStale) {
@@ -893,6 +1363,7 @@ export async function auditSeasonReadiness(
         activeWeekStale,
         reports: reports.slice(0, 10),
         greenCount: green.length,
+        automationReportsSource: input.automationReportsSource || 'input',
       },
     });
   } else {
@@ -901,7 +1372,11 @@ export async function auditSeasonReadiness(
       check: 'green_noop_workflows',
       status: 'PASS',
       message: 'Active week not stale; green no-op risk gate clear',
-      evidence: { activeWeekStale, reportCount: reports.length },
+      evidence: {
+        activeWeekStale,
+        reportCount: reports.length,
+        automationReportsSource: input.automationReportsSource || 'input',
+      },
     });
   }
 
@@ -910,6 +1385,7 @@ export async function auditSeasonReadiness(
     mode: 'READ_ONLY',
     season,
     asOf: asOf.toISOString(),
+    asOfSource: input.asOfSource,
     asOfAmericaChicagoLabel: formatAmericaChicagoLabel(asOf),
     activeWeek: activeWeekConfig,
     weekInventories,
@@ -927,7 +1403,9 @@ export function formatSeasonReadinessMarkdown(
   lines.push(`# Season readiness audit ${report.season}`);
   lines.push('');
   lines.push(`- mode: **${report.mode}**`);
+  lines.push(`- version: \`${report.version}\``);
   lines.push(`- asOf (UTC): \`${report.asOf}\``);
+  lines.push(`- asOfSource: **${report.asOfSource}**`);
   lines.push(`- asOf: ${report.asOfAmericaChicagoLabel}`);
   lines.push(
     `- activeWeek: **${report.activeWeek.week}** (updated ${report.activeWeek.updatedDate})`
