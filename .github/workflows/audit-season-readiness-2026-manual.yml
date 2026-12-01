@@ -1,8 +1,8 @@
-# Phase A — Manual READ-ONLY 2026 operational season readiness audit.
-# workflow_dispatch ONLY — no schedule, push, or pull_request.
-# SELECT + version-controlled config only. Never mutates production.
-# Exit 0 on successful audit even when FAIL/MISSED flags are present (loud in artifact).
-# Exit != 0 only on tool/DB/config errors.
+# Phase A / A+ — Manual READ-ONLY 2026 operational season readiness audit + alert plan.
+# workflow_dispatch ONLY — schedule intentionally DISABLED (PHASE_A_PLUS_SCHEDULE_ENABLED=false).
+# SELECT + version-controlled config only. Never mutates production football data.
+# Notification delivery failure must not fail the audit job.
+# Issue permissions are restricted to the notify job (GITHUB_TOKEN → GH_TOKEN).
 
 name: Audit 2026 Season Readiness (Manual, Read Only)
 
@@ -24,6 +24,33 @@ on:
         required: false
         type: string
         default: ''
+      notify_mode:
+        description: 'Alert notify mode: dry_run (default) | artifact_only | deliver_github'
+        required: false
+        type: string
+        default: 'dry_run'
+      run_mode:
+        description: 'audit (default DB readiness) | notify_smoke (GITHUB_TOKEN issue lifecycle on #300/#301)'
+        required: false
+        type: choice
+        options:
+          - audit
+          - notify_smoke
+        default: audit
+      smoke_issue_primary:
+        description: 'Primary smoke issue (notify_smoke mode)'
+        required: false
+        type: string
+        default: '301'
+      smoke_issue_secondary:
+        description: 'Secondary smoke issue (notify_smoke mode)'
+        required: false
+        type: string
+        default: '300'
+  # schedule:  # DISABLED until separate enablement ACCEPT (PHASE_A_PLUS_SCHEDULE_ENABLED=false)
+  #   - cron: '0 15 * * 1'   # Mon 09:00 CT ≈ 15:00 UTC (CST) — confirm DST before enablement
+  #   - cron: '0 14 * * *'   # daily 08:00 CT championship — gated by cadence decision / flag
+  # Narrow Stage C/D pulses MUST NOT rely on exact GHA cron — use external-clock workflow_dispatch.
 
 permissions:
   contents: read
@@ -34,11 +61,15 @@ concurrency:
 
 jobs:
   audit:
+    if: ${{ inputs.run_mode != 'notify_smoke' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
+    permissions:
+      contents: read
     env:
       DATABASE_URL: ${{ secrets.DIRECT_URL }}
       DIRECT_URL: ${{ secrets.DIRECT_URL }}
+      PHASE_A_PLUS_SCHEDULE_ENABLED: 'false'
 
     steps:
       - name: Checkout repository
@@ -54,11 +85,14 @@ jobs:
         env:
           INPUT_SEASON: ${{ inputs.season }}
           INPUT_AS_OF: ${{ inputs.as_of }}
+          INPUT_NOTIFY_MODE: ${{ inputs.notify_mode }}
         run: |
           set -euo pipefail
           SEASON="$INPUT_SEASON"
           echo "season_input=${SEASON}"
           echo "as_of_input=${INPUT_AS_OF:-<default-now>}"
+          echo "notify_mode=${INPUT_NOTIFY_MODE:-dry_run}"
+          echo "PHASE_A_PLUS_SCHEDULE_ENABLED=${PHASE_A_PLUS_SCHEDULE_ENABLED}"
           echo "mode=READ_ONLY"
           if [ "$SEASON" != "2026" ]; then
             echo "::error::season must equal 2026 (got ${SEASON})"
@@ -72,8 +106,7 @@ jobs:
           echo "ODDS_API_KEY: not provided"
           echo "DIRECT_URL: present (value not printed)"
           echo "database mutations: not invoked"
-          echo "ratings/odds/bets/scores/shadow writes/migrations: not invoked"
-          echo "read-only boundary: audit CLI SELECT-only + version-controlled config"
+          echo "schedule: DISABLED (commented cron only; enablement requires separate ACCEPT)"
 
       - name: Install dependencies
         run: npm ci
@@ -82,6 +115,7 @@ jobs:
         run: npm run prisma:generate
 
       - name: Audit 2026 season readiness (read-only)
+        id: audit
         env:
           INPUT_SEASON: ${{ inputs.season }}
           INPUT_AS_OF: ${{ inputs.as_of }}
@@ -96,6 +130,8 @@ jobs:
             ARGS+=(--expected-main-sha "$INPUT_EXPECTED_MAIN_SHA")
           fi
           npx tsx apps/jobs/audit-season-readiness-2026.ts "${ARGS[@]}"
+          REPORT="$(ls -1t reports/season-readiness-2026-*.json | head -n 1)"
+          echo "report_path=${REPORT}" >> "$GITHUB_OUTPUT"
 
       - name: Upload season readiness audit reports
         if: always()
@@ -107,17 +143,132 @@ jobs:
             reports/season-readiness-2026-*.md
           if-no-files-found: warn
 
+  notify:
+    needs: audit
+    if: always() && needs.audit.result == 'success' && inputs.run_mode != 'notify_smoke'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+      actions: read
+    env:
+      PHASE_A_PLUS_SCHEDULE_ENABLED: 'false'
+      # Map built-in Actions token for gh CLI — do NOT expand PAT scopes.
+      GH_TOKEN: ${{ github.token }}
+      GITHUB_TOKEN: ${{ github.token }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Download audit artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: season-readiness-2026-${{ inputs.season }}-manual
+          path: reports
+
+      - name: Phase A+ alert plan / notify (GITHUB_TOKEN)
+        env:
+          INPUT_NOTIFY_MODE: ${{ inputs.notify_mode }}
+        run: |
+          set -euo pipefail
+          REPORT="$(ls -1t reports/season-readiness-2026-*.json | head -n 1)"
+          MODE="${INPUT_NOTIFY_MODE:-dry_run}"
+          echo "GH_TOKEN: present (value not printed)"
+          echo "notify uses issues:write only on this job"
+          ARGS=(
+            --report "$REPORT"
+            --state-dir reports/ops-alerts
+            --assignee firemansghost
+            --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          )
+          case "$MODE" in
+            deliver_github)
+              ARGS+=(--deliver-github)
+              ;;
+            artifact_only|dry_run|*)
+              ARGS+=(--dry-run)
+              ;;
+          esac
+          npx tsx apps/jobs/notify-season-readiness-alerts.ts "${ARGS[@]}" || {
+            echo "::warning::notify CLI returned non-zero — delivery/tool error is independent of audit success"
+          }
+
+      - name: Upload notify artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: season-readiness-2026-${{ inputs.season }}-notify
+          path: |
+            reports/ops-alerts/**
+          if-no-files-found: warn
+
       - name: Summary
         if: always()
         run: |
           echo "============================================"
-          echo "AUDIT 2026 SEASON READINESS (READ ONLY)"
+          echo "AUDIT 2026 SEASON READINESS NOTIFY"
           echo "============================================"
-          echo "season: ${{ inputs.season }}"
-          echo "as_of: ${{ inputs.as_of }}"
-          echo "status: ${{ job.status }}"
-          echo "mode: READ_ONLY — no production mutations"
-          echo "findings: PASS/WARN/FAIL/MISSED/UNVERIFIED in artifact"
-          echo "secrets used (names only): DIRECT_URL"
-          echo "prohibited: CFBD, Odds API, ratings writes, odds writes, bets, scores, shadow captures, migrations, mutations"
+          echo "PHASE_A_PLUS_SCHEDULE_ENABLED=false"
+          echo "notify_mode: ${{ inputs.notify_mode }}"
+          echo "token: GITHUB_TOKEN→GH_TOKEN (no PAT expansion)"
+          echo "assignee target: firemansghost"
+          echo "durable state: GitHub Issues identity markers"
           echo "============================================"
+
+  notify_smoke:
+    if: ${{ inputs.run_mode == 'notify_smoke' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    env:
+      PHASE_A_PLUS_SCHEDULE_ENABLED: 'false'
+      GH_TOKEN: ${{ github.token }}
+      GITHUB_TOKEN: ${{ github.token }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Actions GITHUB_TOKEN issue lifecycle smoke
+        env:
+          ISSUE_PRIMARY: ${{ inputs.smoke_issue_primary }}
+          ISSUE_SECONDARY: ${{ inputs.smoke_issue_secondary }}
+        run: |
+          set -euo pipefail
+          echo "GH_TOKEN mapped from github.token (value not printed)"
+          mkdir -p reports/ops-alerts
+          npx tsx apps/jobs/smoke-season-readiness-notify-actions.ts \
+            --mode validate_lifecycle \
+            --issue "${ISSUE_PRIMARY:-301}" \
+            --issue-secondary "${ISSUE_SECONDARY:-300}" \
+            | tee reports/ops-alerts/phase-a-plus-actions-smoke.json
+
+      - name: Upload smoke evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: phase-a-plus-actions-smoke
+          path: reports/ops-alerts/**
+          if-no-files-found: warn
