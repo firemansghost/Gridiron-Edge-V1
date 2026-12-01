@@ -1,6 +1,7 @@
 # Phase A+ scheduling / alerting — implementation receipt (2026-12-01)
 
 **Branch:** `cursor/phase-a-plus-schedule-alert-impl-de08`  
+**PR (draft):** https://github.com/firemansghost/Gridiron-Edge-V1/pull/302  
 **Schedule enablement:** **DISABLED** (`PHASE_A_PLUS_SCHEDULE_ENABLED=false`)  
 **Mutations:** none (read-only audit + notify artifacts / GitHub issues only)
 
