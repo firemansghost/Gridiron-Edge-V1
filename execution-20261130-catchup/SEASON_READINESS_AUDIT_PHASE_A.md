@@ -42,12 +42,10 @@
 Local (with DIRECT_URL):
 ```bash
 npx tsx apps/jobs/audit-season-readiness-2026.ts --season 2026
-# or
-npm run audit:2026-season-readiness -- --season 2026
 ```
 
 ## Authorization
 Phase A is **read-only**. No automated production mutations. Phase B playbook remains separately authorized.
 
 ## Vercel expected
-**BUILD** — `.github/workflows/**`, `apps/jobs/**`, `package.json` are outside the safe-skip allowlist.
+**BUILD** — `.github/workflows/**` and `apps/jobs/**` are outside the Initial Gridiron Edge safe-skip allowlist.
