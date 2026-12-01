@@ -1,0 +1,123 @@
+# Phase A — Manual READ-ONLY 2026 operational season readiness audit.
+# workflow_dispatch ONLY — no schedule, push, or pull_request.
+# SELECT + version-controlled config only. Never mutates production.
+# Exit 0 on successful audit even when FAIL/MISSED flags are present (loud in artifact).
+# Exit != 0 only on tool/DB/config errors.
+
+name: Audit 2026 Season Readiness (Manual, Read Only)
+
+on:
+  workflow_dispatch:
+    inputs:
+      season:
+        description: 'Season year (must be 2026)'
+        required: true
+        type: string
+        default: '2026'
+      as_of:
+        description: 'Optional ISO timestamp for as-of (default now). Operator receipts use America/Chicago labels.'
+        required: false
+        type: string
+        default: ''
+      expected_main_sha:
+        description: 'Optional main SHA to compare against active-week COMPLETE shadow capture SHAs'
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: audit-season-readiness-2026-${{ inputs.season }}
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      DATABASE_URL: ${{ secrets.DIRECT_URL }}
+      DIRECT_URL: ${{ secrets.DIRECT_URL }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Preflight (names/presence only)
+        env:
+          INPUT_SEASON: ${{ inputs.season }}
+          INPUT_AS_OF: ${{ inputs.as_of }}
+        run: |
+          set -euo pipefail
+          SEASON="$INPUT_SEASON"
+          echo "season_input=${SEASON}"
+          echo "as_of_input=${INPUT_AS_OF:-<default-now>}"
+          echo "mode=READ_ONLY"
+          if [ "$SEASON" != "2026" ]; then
+            echo "::error::season must equal 2026 (got ${SEASON})"
+            exit 1
+          fi
+          if [ -z "${DIRECT_URL:-}" ] && [ -z "${DATABASE_URL:-}" ]; then
+            echo "::error::DIRECT_URL / DATABASE_URL secret is missing (required for read-only Prisma queries)"
+            exit 1
+          fi
+          echo "CFBD_API_KEY: not provided"
+          echo "ODDS_API_KEY: not provided"
+          echo "DIRECT_URL: present (value not printed)"
+          echo "database mutations: not invoked"
+          echo "ratings/odds/bets/scores/shadow writes/migrations: not invoked"
+          echo "read-only boundary: audit CLI SELECT-only + version-controlled config"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Generate Prisma client
+        run: npm run prisma:generate
+
+      - name: Audit 2026 season readiness (read-only)
+        env:
+          INPUT_SEASON: ${{ inputs.season }}
+          INPUT_AS_OF: ${{ inputs.as_of }}
+          INPUT_EXPECTED_MAIN_SHA: ${{ inputs.expected_main_sha }}
+        run: |
+          set -euo pipefail
+          ARGS=(--season "$INPUT_SEASON" --report-dir reports)
+          if [ -n "${INPUT_AS_OF:-}" ]; then
+            ARGS+=(--as-of "$INPUT_AS_OF")
+          fi
+          if [ -n "${INPUT_EXPECTED_MAIN_SHA:-}" ]; then
+            ARGS+=(--expected-main-sha "$INPUT_EXPECTED_MAIN_SHA")
+          fi
+          npx tsx apps/jobs/audit-season-readiness-2026.ts "${ARGS[@]}"
+
+      - name: Upload season readiness audit reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: season-readiness-2026-${{ inputs.season }}-manual
+          path: |
+            reports/season-readiness-2026-*.json
+            reports/season-readiness-2026-*.md
+          if-no-files-found: warn
+
+      - name: Summary
+        if: always()
+        run: |
+          echo "============================================"
+          echo "AUDIT 2026 SEASON READINESS (READ ONLY)"
+          echo "============================================"
+          echo "season: ${{ inputs.season }}"
+          echo "as_of: ${{ inputs.as_of }}"
+          echo "status: ${{ job.status }}"
+          echo "mode: READ_ONLY — no production mutations"
+          echo "findings: PASS/WARN/FAIL/MISSED/UNVERIFIED in artifact"
+          echo "secrets used (names only): DIRECT_URL"
+          echo "prohibited: CFBD, Odds API, ratings writes, odds writes, bets, scores, shadow captures, migrations, mutations"
+          echo "============================================"
