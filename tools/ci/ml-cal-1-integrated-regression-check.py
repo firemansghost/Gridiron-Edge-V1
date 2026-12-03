@@ -19,11 +19,82 @@ from collections import Counter
 from pathlib import Path
 
 
+# Current expanded inventory (615 baseline + authorized P0 additive identities).
 VERSION_1_IDENTITY_SHA256 = (
+    "a770b88063ccbb115057dd204de043800136d8041005769ffa81cbf55cf37500"
+)
+VERSION_1_IDENTITY_COUNT = 627
+# Historical frozen baseline — must remain enforceable via subtractive proof.
+ORIGINAL_FROZEN_IDENTITY_SHA256 = (
     "570374d81a866127d8017d146e173555df5318854d5944e197680cd74e921edb"
 )
+ORIGINAL_FROZEN_IDENTITY_COUNT = 615
 FORBIDDEN_INTEGRATED_DIGEST = (
     "a3a86d5b181032c6dc7ad555ee0958c80d819b169af200162fd18f8da776568b"
+)
+# Exactly twelve authorized additive identities (P0 Live Odds temporal-scope repair).
+# Excluding these from the expanded inventory MUST reproduce ORIGINAL_FROZEN_IDENTITY_*.
+AUTHORIZED_ADDITIVE_IDENTITIES = (
+    {
+        "suite_path": "apps/jobs/__tests__/live-odds-2026.test.ts",
+        "ancestorTitles": ["P0 future unmatched both-FBS temporal scope repair"],
+        "title": "Army–Navy other-week pair remains out_of_requested_week; ambiguity and fuzzy still block",
+    },
+    {
+        "suite_path": "apps/jobs/__tests__/live-odds-2026.test.ts",
+        "ancestorTitles": ["P0 future unmatched both-FBS temporal scope repair"],
+        "title": "KICKOFF_MATCH_TOLERANCE_MS remains 36h; Stage C / ticket consumers share classifier",
+    },
+    {
+        "suite_path": "apps/jobs/__tests__/live-odds-2026.test.ts",
+        "ancestorTitles": ["P0 future unmatched both-FBS temporal scope repair"],
+        "title": "earlier unmatched both-FBS keeps unmatched_both_fbs (no broadening to earlier)",
+    },
+    {
+        "suite_path": "apps/jobs/__tests__/live-odds-2026.test.ts",
+        "ancestorTitles": ["P0 future unmatched both-FBS temporal scope repair"],
+        "title": "empty requested week / invalid kickoffs fail closed to unmatched_both_fbs",
+    },
+    {
+        "suite_path": "apps/jobs/__tests__/live-odds-2026.test.ts",
+        "ancestorTitles": ["P0 future unmatched both-FBS temporal scope repair"],
+        "title": "exact future threshold boundary stays unmatched; adjacent ms becomes out_of_requested_week",
+    },
+    {
+        "suite_path": "apps/jobs/__tests__/live-odds-2026.test.ts",
+        "ancestorTitles": ["P0 future unmatched both-FBS temporal scope repair"],
+        "title": "gap-between-windows unmatched both-FBS keeps unmatched_both_fbs (not out-of-scope)",
+    },
+    {
+        "suite_path": "apps/jobs/__tests__/live-odds-2026.test.ts",
+        "ancestorTitles": ["P0 future unmatched both-FBS temporal scope repair"],
+        "title": "in-window unmatched both-FBS remains unmatched_both_fbs blocking",
+    },
+    {
+        "suite_path": "apps/jobs/__tests__/live-odds-2026.test.ts",
+        "ancestorTitles": ["P0 future unmatched both-FBS temporal scope repair"],
+        "title": "known pair with excessive kickoff drift remains week_mismatch blocking",
+    },
+    {
+        "suite_path": "apps/jobs/__tests__/live-odds-2026.test.ts",
+        "ancestorTitles": ["P0 future unmatched both-FBS temporal scope repair"],
+        "title": "missing / malformed commence_time stay unmatched_both_fbs",
+    },
+    {
+        "suite_path": "apps/jobs/__tests__/live-odds-2026.test.ts",
+        "ancestorTitles": ["P0 future unmatched both-FBS temporal scope repair"],
+        "title": "multiple future unmatched FBS events are out_of_requested_week nonblocking",
+    },
+    {
+        "suite_path": "apps/jobs/__tests__/live-odds-2026.test.ts",
+        "ancestorTitles": ["P0 future unmatched both-FBS temporal scope repair"],
+        "title": "preserves Delaware @ Miami (OH) future fixture as out_of_requested_week without hardcoding",
+    },
+    {
+        "suite_path": "apps/jobs/__tests__/live-odds-2026.test.ts",
+        "ancestorTitles": ["P0 future unmatched both-FBS temporal scope repair"],
+        "title": "replays full 12-event failed snapshot: 10 matched, Army-Navy + future out_of_requested_week, writeSafe",
+    },
 )
 LIB = "apps/jobs/lib/ml-cal-1-g4-phase-a-retention-setup.ts"
 W5_TEST = "apps/jobs/__tests__/ml-cal-1-g4-windows-path-identity.test.ts"
@@ -106,7 +177,7 @@ SUITES = (
     ("apps/jobs/__tests__/generic-shadow-t30-active-week-2026.test.ts", 7),
     ("apps/jobs/__tests__/generic-shadow-t30-automation-v1-scheduled-workflow.test.ts", 8),
     ("apps/jobs/__tests__/grade-bets-2026-workflow.test.ts", 7),
-    ("apps/jobs/__tests__/live-odds-2026.test.ts", 30),
+    ("apps/jobs/__tests__/live-odds-2026.test.ts", 42),
 )
 W5_CASES = (
     ("W5 helper pin + frozen caps", "records frozen caps and pin constants"),
@@ -280,6 +351,12 @@ def contract_shape_errors(contract):
         errors.append("inventory_contract_version_unsupported")
     if contract.get("identity_sha256") != VERSION_1_IDENTITY_SHA256:
         errors.append("contract_identity_reference_mismatch")
+    if contract.get("original_frozen_identity_sha256") != ORIGINAL_FROZEN_IDENTITY_SHA256:
+        errors.append("contract_original_frozen_identity_reference_mismatch")
+    if contract.get("original_frozen_identity_count") != ORIGINAL_FROZEN_IDENTITY_COUNT:
+        errors.append("contract_original_frozen_identity_count_mismatch")
+    if contract.get("authorized_additive_identity_count") != 12:
+        errors.append("contract_authorized_additive_identity_count_mismatch")
     pins = contract.get("pins")
     if not isinstance(pins, dict):
         errors.append("contract_pins_missing")
@@ -468,6 +545,60 @@ def identity_sha256(identities):
     return hashlib.sha256(canonical_identity_payload(identities)).hexdigest()
 
 
+def identity_key(item):
+    return (
+        item["suite_path"],
+        tuple(item["ancestorTitles"]),
+        item["title"],
+    )
+
+
+def authorized_additive_identity_keys():
+    return {identity_key(item) for item in AUTHORIZED_ADDITIVE_IDENTITIES}
+
+
+def subtract_authorized_additive_identities(identities):
+    """Return identities with the twelve authorized additive cases removed."""
+    additive = authorized_additive_identity_keys()
+    if len(additive) != 12:
+        raise RuntimeError("AUTHORIZED_ADDITIVE_IDENTITIES must contain exactly 12 identities")
+    remaining = [item for item in identities if identity_key(item) not in additive]
+    return remaining
+
+
+def original_frozen_digest_errors(identities):
+    """Enforce that excluding authorized additive identities reproduces the frozen 615 digest."""
+    errors = []
+    additive_keys = authorized_additive_identity_keys()
+    if len(AUTHORIZED_ADDITIVE_IDENTITIES) != 12:
+        errors.append(
+            f"authorized_additive_count {len(AUTHORIZED_ADDITIVE_IDENTITIES)} != 12"
+        )
+    present_keys = {identity_key(item) for item in identities}
+    missing = sorted(additive_keys - present_keys)
+    for key in missing:
+        errors.append(f"authorized_additive_missing {key[0]} {key[2]}")
+    unexpected_dup = [
+        key for key, count in Counter(identity_key(item) for item in identities).items() if count != 1
+    ]
+    for key in unexpected_dup:
+        errors.append(f"assertion_identity_duplicate {key[0]} {key[2]}")
+    remaining = subtract_authorized_additive_identities(identities)
+    if len(remaining) != ORIGINAL_FROZEN_IDENTITY_COUNT:
+        errors.append(
+            f"original_frozen_count_mismatch observed={len(remaining)} expected={ORIGINAL_FROZEN_IDENTITY_COUNT}"
+        )
+    digest = identity_sha256(remaining) if remaining else None
+    if digest != ORIGINAL_FROZEN_IDENTITY_SHA256:
+        errors.append(
+            f"original_frozen_digest_mismatch observed={digest} expected={ORIGINAL_FROZEN_IDENTITY_SHA256}"
+        )
+    # No original identity may be absent beyond the authorized additive set.
+    if len(identities) - len(remaining) != len(additive_keys & present_keys):
+        errors.append("authorized_additive_exclusion_inconsistent")
+    return errors
+
+
 def collect_identities(data):
     errors = []
     identities = []
@@ -544,7 +675,10 @@ def classify_data(data, log_text):
         errors.append("failed_tests_present")
     if data["numPendingTests"] != 0 or data["numPendingTestSuites"] != 0 or data["numTodoTests"] != 0:
         errors.append("pending_or_todo_present")
-    if data["numPassedTests"] != 615 or data["numTotalTests"] != 615:
+    if (
+        data["numPassedTests"] != VERSION_1_IDENTITY_COUNT
+        or data["numTotalTests"] != VERSION_1_IDENTITY_COUNT
+    ):
         errors.append(
             f"assertion_count passed={data['numPassedTests']} total={data['numTotalTests']}"
         )
@@ -553,10 +687,12 @@ def classify_data(data, log_text):
     if identities and not any(error.startswith("assertion_identity_duplicate") for error in identity_errors):
         digest = identity_sha256(identities)
         count = len(identities)
-        if digest != VERSION_1_IDENTITY_SHA256 or count != 615:
+        if digest != VERSION_1_IDENTITY_SHA256 or count != VERSION_1_IDENTITY_COUNT:
             errors.append(
                 f"identity_sha256_mismatch observed={digest} count={count}"
             )
+        # Additive extension must preserve the original frozen 615 inventory.
+        errors.extend(original_frozen_digest_errors(identities))
     elif not identities:
         errors.append("identity_sha256_mismatch observed=UNAVAILABLE count=0")
     matched = {rel: [] for rel, _expected in SUITES}
@@ -878,11 +1014,15 @@ def command_classify(args):
     print("identity_contract_version=1")
     print(f"identity_count={count if count is not None else 0}")
     print(f"identity_sha256={digest if digest is not None else 'UNAVAILABLE'}")
+    print(f"original_frozen_identity_sha256={ORIGINAL_FROZEN_IDENTITY_SHA256}")
+    print(f"original_frozen_identity_count={ORIGINAL_FROZEN_IDENTITY_COUNT}")
+    print(f"authorized_additive_identity_count={len(AUTHORIZED_ADDITIVE_IDENTITIES)}")
     for error in errors:
         print(f"classification_error {error}")
     if not errors:
         print("linux_counters native=0 mocked=28 skipped=10 unverified=10")
         print("native_pass_not_claimed=true")
+        print("original_frozen_inventory_preserved=true")
         return 0
     return 1
 

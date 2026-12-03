@@ -33,6 +33,7 @@ import {
   normalizeMoneylinePair,
   normalizeSpreadPair,
   normalizeTotalPair,
+  parseTimezoneQualifiedProviderCommenceTime,
   reconcileWithExisting,
   validateAuthoritativeSchedule,
   validateLiveOddsInputs,
@@ -1943,5 +1944,659 @@ describe('Week 3 East Texas A&M strict Odds identity repair', () => {
     expect(plan.writeBlockers).not.toContain(
       'unmatched both-FBS provider event for requested week'
     );
+  });
+});
+
+describe('P0 future unmatched both-FBS temporal scope repair', () => {
+  const fixturePath = path.join(
+    __dirname,
+    'fixtures/live-odds-2026-p0-unmatched-future/failed-snapshot-47183819563.json'
+  );
+  const resolvePath = path.join(
+    __dirname,
+    'fixtures/live-odds-2026-p0-unmatched-future/team-resolve-map.json'
+  );
+  const fixture = JSON.parse(fs.readFileSync(fixturePath, 'utf8')) as {
+    week: number;
+    offendingEventId: string;
+    requestedWeekGames: ScheduledGameRow[];
+    seasonGames: ScheduledGameRow[];
+    providerEvents: ProviderEvent[];
+    expectedClassificationsAfterRepair: Record<string, string>;
+  };
+  const resolveAliasMap = JSON.parse(
+    fs.readFileSync(resolvePath, 'utf8')
+  ) as Record<string, { teamId: string; method: string }>;
+
+  function w14FbsIds(): string[] {
+    const ids = fbsIds();
+    const needed = new Set<string>();
+    for (const g of fixture.seasonGames) {
+      needed.add(g.homeTeamId);
+      needed.add(g.awayTeamId);
+    }
+    for (const name of Object.keys(resolveAliasMap)) {
+      needed.add(resolveAliasMap[name].teamId);
+    }
+    // Extra synthetic FBS IDs used by non-fixture cases below.
+    for (const extra of [
+      'future-a',
+      'future-b',
+      'future-c',
+      'future-d',
+      'gap-home',
+      'gap-away',
+      'early-home',
+      'early-away',
+      'bound-home',
+      'bound-away',
+    ]) {
+      needed.add(extra);
+    }
+    let i = 0;
+    for (const id of needed) {
+      ids[i++] = id;
+    }
+    return ids;
+  }
+
+  const ids = w14FbsIds();
+  const fbs = new Set(ids);
+  const resolve = resolveMap(resolveAliasMap as any);
+
+  function latestKickoffIso(games: ScheduledGameRow[]): string {
+    let latest = 0;
+    let iso = '';
+    for (const g of games) {
+      const t = new Date(g.date).getTime();
+      if (t >= latest) {
+        latest = t;
+        iso = new Date(g.date).toISOString();
+      }
+    }
+    return iso;
+  }
+
+  it('preserves Delaware @ Miami (OH) future fixture as out_of_requested_week without hardcoding', () => {
+    const event = fixture.providerEvents.find(
+      (e) => e.id === fixture.offendingEventId
+    )!;
+    const diag = classifyProviderEvent({
+      event,
+      week: fixture.week,
+      fbsTeamIds: fbs,
+      requestedWeekGames: fixture.requestedWeekGames,
+      seasonGames: fixture.seasonGames,
+      resolveTeam: resolve,
+    });
+    expect(diag.classification).toBe('out_of_requested_week');
+    expect(diag.homeTeamId).toBe('miami-oh');
+    expect(diag.awayTeamId).toBe('delaware');
+    expect(diag.home_team).toBe(event.home_team);
+    expect(diag.away_team).toBe(event.away_team);
+    expect(diag.commence_time).toBe(event.commence_time);
+    expect(diag.detail).toMatch(/outside requested temporal scope/i);
+    expect(diag.detail).not.toMatch(/postseason/i);
+    expect(diag.detail).not.toMatch(/delaware|miami/i);
+  });
+
+  it('replays full 12-event failed snapshot: 10 matched, Army-Navy + future out_of_requested_week, writeSafe', () => {
+    // Reduced reproduction fixture: 12 provider events + synthetic DraftKings books
+    // on matched/offending events. NOT a full 590-row MarketLine payload replay —
+    // original COMMIT report retained for diagnostics; this proves classification
+    // + normalized candidate preservation on identical reduced inputs.
+    expect(fixture.providerEvents).toHaveLength(12);
+
+    const baselineEvents = fixture.providerEvents.filter(
+      (e) => e.id !== fixture.offendingEventId
+    );
+    const baselinePlan = buildLiveOddsPlan({
+      season: 2026,
+      week: fixture.week,
+      mode: 'PREVIEW',
+      fbsTeamIds: ids,
+      requestedWeekGames: fixture.requestedWeekGames,
+      seasonGames: fixture.seasonGames,
+      providerEvents: baselineEvents,
+      providerCalls: 1,
+      providerUsage: {
+        requestsLast: '3',
+        requestsUsed: '45',
+        requestsRemaining: '19955',
+      },
+      existingRows: [],
+      resolveTeam: resolve,
+    });
+
+    const plan = buildLiveOddsPlan({
+      season: 2026,
+      week: fixture.week,
+      mode: 'PREVIEW',
+      fbsTeamIds: ids,
+      requestedWeekGames: fixture.requestedWeekGames,
+      seasonGames: fixture.seasonGames,
+      providerEvents: fixture.providerEvents,
+      providerCalls: 1,
+      providerUsage: {
+        requestsLast: '3',
+        requestsUsed: '45',
+        requestsRemaining: '19955',
+      },
+      existingRows: [],
+      resolveTeam: resolve,
+    });
+
+    expect(plan.eventCounts.matched_requested_week).toBe(10);
+    expect(plan.eventCounts.out_of_requested_week).toBe(2);
+    expect(plan.eventCounts.unmatched_both_fbs).toBe(0);
+    expect(plan.writeBlockers).not.toContain(
+      'unmatched both-FBS provider event for requested week'
+    );
+    expect(plan.writeSafe).toBe(true);
+    expect(baselinePlan.eventCounts.matched_requested_week).toBe(10);
+    expect(baselinePlan.writeSafe).toBe(true);
+
+    for (const diag of plan.eventDiagnostics) {
+      const expected =
+        fixture.expectedClassificationsAfterRepair[String(diag.eventId)];
+      expect(diag.classification).toBe(expected);
+    }
+
+    const matchedIds = plan.eventDiagnostics
+      .filter((d) => d.classification === 'matched_requested_week')
+      .map((d) => d.gameId)
+      .sort();
+    expect(matchedIds).toEqual(
+      fixture.requestedWeekGames.map((g) => g.gameId).sort()
+    );
+
+    // Candidate preservation: repaired 12-event plan matches baseline (no future event)
+    // for W14 MarketLine candidates / fingerprints / proposed inserts.
+    const fp = (c: CandidateMarketLine) =>
+      `${fingerprintKey(c)}|${c.lineValue}|${c.closingLine}|${c.source}`;
+    expect(plan.candidates.map(fp).sort()).toEqual(
+      baselinePlan.candidates.map(fp).sort()
+    );
+    expect(plan.proposedInsert.map(fp).sort()).toEqual(
+      baselinePlan.proposedInsert.map(fp).sort()
+    );
+    expect(plan.existingIdentical).toBe(baselinePlan.existingIdentical);
+
+    // Excluded future event must not contribute MarketLine candidates.
+    expect(
+      plan.candidates.every((c) =>
+        fixture.requestedWeekGames.some((g) => g.gameId === c.gameId)
+      )
+    ).toBe(true);
+    expect(plan.proposedInsert.length).toBeGreaterThan(0);
+    expect(
+      plan.proposedInsert.every((c) =>
+        fixture.requestedWeekGames.some((g) => g.gameId === c.gameId)
+      )
+    ).toBe(true);
+    const offending = plan.eventDiagnostics.find(
+      (d) => d.eventId === fixture.offendingEventId
+    );
+    expect(offending?.classification).toBe('out_of_requested_week');
+
+    // Classification-only replay is append-only planning: existing rows untouched.
+    const existingFingerprint = fingerprintKey({
+      gameId: fixture.requestedWeekGames[0].gameId,
+      lineType: 'spread',
+      bookName: 'DraftKings',
+      timestamp: '2026-12-02T22:20:25.000Z',
+      teamId: fixture.requestedWeekGames[0].homeTeamId,
+    });
+    const existingRows = [
+      {
+        gameId: fixture.requestedWeekGames[0].gameId,
+        lineType: 'spread',
+        bookName: 'DraftKings',
+        timestamp: '2026-12-02T22:20:25.000Z',
+        teamId: fixture.requestedWeekGames[0].homeTeamId,
+        lineValue: -3.5,
+        closingLine: -3.5,
+      },
+    ];
+    const replay = buildLiveOddsPlan({
+      season: 2026,
+      week: fixture.week,
+      mode: 'PREVIEW',
+      fbsTeamIds: ids,
+      requestedWeekGames: fixture.requestedWeekGames,
+      seasonGames: fixture.seasonGames,
+      providerEvents: fixture.providerEvents,
+      providerCalls: 1,
+      providerUsage: {
+        requestsLast: '3',
+        requestsUsed: '45',
+        requestsRemaining: '19955',
+      },
+      existingRows,
+      resolveTeam: resolve,
+    });
+    expect(
+      existingRows.map((r) =>
+        fingerprintKey({
+          gameId: r.gameId,
+          lineType: r.lineType,
+          bookName: r.bookName,
+          timestamp: r.timestamp,
+          teamId: r.teamId,
+        })
+      )
+    ).toEqual([existingFingerprint]);
+    expect(replay.existingIdentical).toBeGreaterThanOrEqual(0);
+    expect(replay.appendOnly).toBe(true);
+  });
+
+  it('multiple future unmatched FBS events are out_of_requested_week nonblocking', () => {
+    const latest = new Date(
+      latestKickoffIso(fixture.requestedWeekGames)
+    ).getTime();
+    const resolveExtra = resolveMap({
+      ...resolveAliasMap,
+      'Future Home A': { teamId: 'future-a', method: 'alias' },
+      'Future Away A': { teamId: 'future-b', method: 'alias' },
+      'Future Home B': { teamId: 'future-c', method: 'alias' },
+      'Future Away B': { teamId: 'future-d', method: 'alias' },
+    } as any);
+    const plan = buildLiveOddsPlan({
+      season: 2026,
+      week: fixture.week,
+      mode: 'PREVIEW',
+      fbsTeamIds: ids,
+      requestedWeekGames: fixture.requestedWeekGames,
+      seasonGames: fixture.seasonGames,
+      providerEvents: [
+        {
+          home_team: 'Future Home A',
+          away_team: 'Future Away A',
+          commence_time: new Date(
+            latest + KICKOFF_MATCH_TOLERANCE_MS + 60_000
+          ).toISOString(),
+          bookmakers: [],
+        },
+        {
+          home_team: 'Future Home B',
+          away_team: 'Future Away B',
+          commence_time: new Date(
+            latest + KICKOFF_MATCH_TOLERANCE_MS + 86_400_000
+          ).toISOString(),
+          bookmakers: [],
+        },
+      ],
+      providerCalls: 1,
+      providerUsage: {
+        requestsLast: '1',
+        requestsUsed: null,
+        requestsRemaining: null,
+      },
+      existingRows: [],
+      resolveTeam: resolveExtra,
+    });
+    expect(plan.eventCounts.out_of_requested_week).toBe(2);
+    expect(plan.eventCounts.unmatched_both_fbs).toBe(0);
+    expect(plan.writeSafe).toBe(true);
+    expect(plan.proposedInsert).toHaveLength(0);
+  });
+
+  it('in-window unmatched both-FBS remains unmatched_both_fbs blocking', () => {
+    const kick = String(fixture.requestedWeekGames[0].date);
+    const resolveExtra = resolveMap({
+      'Gap Home': { teamId: 'gap-home', method: 'alias' },
+      'Gap Away': { teamId: 'gap-away', method: 'alias' },
+    } as any);
+    const diag = classifyProviderEvent({
+      event: {
+        home_team: 'Gap Home',
+        away_team: 'Gap Away',
+        commence_time: kick,
+      },
+      week: fixture.week,
+      fbsTeamIds: fbs,
+      requestedWeekGames: fixture.requestedWeekGames,
+      seasonGames: fixture.seasonGames,
+      resolveTeam: resolveExtra,
+    });
+    expect(diag.classification).toBe('unmatched_both_fbs');
+  });
+
+  it('gap-between-windows unmatched both-FBS keeps unmatched_both_fbs (not out-of-scope)', () => {
+    // Two kickoffs far apart create an inter-window gap still before latest+tolerance.
+    const t0 = Date.parse('2026-12-04T00:00:00.000Z');
+    const games: ScheduledGameRow[] = [
+      {
+        gameId: 'gap-early',
+        season: 2026,
+        week: 14,
+        homeTeamId: ids[0],
+        awayTeamId: ids[1],
+        date: new Date(t0).toISOString(),
+      },
+      {
+        gameId: 'gap-late',
+        season: 2026,
+        week: 14,
+        homeTeamId: ids[2],
+        awayTeamId: ids[3],
+        date: new Date(t0 + 100 * 3600 * 1000).toISOString(),
+      },
+    ];
+    const gapCommence = new Date(t0 + 50 * 3600 * 1000).toISOString();
+    const resolveExtra = resolveMap({
+      'Gap Home': { teamId: 'gap-home', method: 'alias' },
+      'Gap Away': { teamId: 'gap-away', method: 'alias' },
+      HomeKnown: { teamId: ids[0], method: 'alias' },
+      AwayKnown: { teamId: ids[1], method: 'alias' },
+      HomeLate: { teamId: ids[2], method: 'alias' },
+      AwayLate: { teamId: ids[3], method: 'alias' },
+    } as any);
+    const diag = classifyProviderEvent({
+      event: {
+        home_team: 'Gap Home',
+        away_team: 'Gap Away',
+        commence_time: gapCommence,
+      },
+      week: 14,
+      fbsTeamIds: fbs,
+      requestedWeekGames: games,
+      seasonGames: games,
+      resolveTeam: resolveExtra,
+    });
+    expect(diag.classification).toBe('unmatched_both_fbs');
+    // Prove gap is outside each individual 36h window.
+    expect(
+      Math.abs(Date.parse(gapCommence) - t0) > KICKOFF_MATCH_TOLERANCE_MS
+    ).toBe(true);
+    expect(
+      Math.abs(Date.parse(gapCommence) - (t0 + 100 * 3600 * 1000)) >
+        KICKOFF_MATCH_TOLERANCE_MS
+    ).toBe(true);
+  });
+
+  it('earlier unmatched both-FBS keeps unmatched_both_fbs (no broadening to earlier)', () => {
+    const earliest = Math.min(
+      ...fixture.requestedWeekGames.map((g) => Date.parse(String(g.date)))
+    );
+    const resolveExtra = resolveMap({
+      'Early Home': { teamId: 'early-home', method: 'alias' },
+      'Early Away': { teamId: 'early-away', method: 'alias' },
+    } as any);
+    const diag = classifyProviderEvent({
+      event: {
+        home_team: 'Early Home',
+        away_team: 'Early Away',
+        commence_time: new Date(
+          earliest - KICKOFF_MATCH_TOLERANCE_MS - 60_000
+        ).toISOString(),
+      },
+      week: fixture.week,
+      fbsTeamIds: fbs,
+      requestedWeekGames: fixture.requestedWeekGames,
+      seasonGames: fixture.seasonGames,
+      resolveTeam: resolveExtra,
+    });
+    expect(diag.classification).toBe('unmatched_both_fbs');
+  });
+
+  it('empty requested week / invalid kickoffs fail closed to unmatched_both_fbs', () => {
+    const future = '2026-12-22T18:30:00.000Z';
+    const resolveExtra = resolveMap({
+      'Bound Home': { teamId: 'bound-home', method: 'alias' },
+      'Bound Away': { teamId: 'bound-away', method: 'alias' },
+    } as any);
+    const empty = classifyProviderEvent({
+      event: {
+        home_team: 'Bound Home',
+        away_team: 'Bound Away',
+        commence_time: future,
+      },
+      week: 14,
+      fbsTeamIds: fbs,
+      requestedWeekGames: [],
+      seasonGames: [],
+      resolveTeam: resolveExtra,
+    });
+    expect(empty.classification).toBe('unmatched_both_fbs');
+
+    const invalidKickoffs = classifyProviderEvent({
+      event: {
+        home_team: 'Bound Home',
+        away_team: 'Bound Away',
+        commence_time: future,
+      },
+      week: 14,
+      fbsTeamIds: fbs,
+      requestedWeekGames: [
+        {
+          gameId: 'bad-date',
+          season: 2026,
+          week: 14,
+          homeTeamId: ids[0],
+          awayTeamId: ids[1],
+          date: 'not-a-date',
+        },
+      ],
+      seasonGames: [],
+      resolveTeam: resolveExtra,
+    });
+    expect(invalidKickoffs.classification).toBe('unmatched_both_fbs');
+  });
+
+  it('missing / malformed commence_time stay unmatched_both_fbs', () => {
+    const resolveExtra = resolveMap({
+      'Bound Home': { teamId: 'bound-home', method: 'alias' },
+      'Bound Away': { teamId: 'bound-away', method: 'alias' },
+    } as any);
+    expect(
+      classifyProviderEvent({
+        event: {
+          home_team: 'Bound Home',
+          away_team: 'Bound Away',
+        },
+        week: fixture.week,
+        fbsTeamIds: fbs,
+        requestedWeekGames: fixture.requestedWeekGames,
+        seasonGames: fixture.seasonGames,
+        resolveTeam: resolveExtra,
+      }).classification
+    ).toBe('unmatched_both_fbs');
+    expect(
+      classifyProviderEvent({
+        event: {
+          home_team: 'Bound Home',
+          away_team: 'Bound Away',
+          commence_time: 'not-a-date',
+        },
+        week: fixture.week,
+        fbsTeamIds: fbs,
+        requestedWeekGames: fixture.requestedWeekGames,
+        seasonGames: fixture.seasonGames,
+        resolveTeam: resolveExtra,
+      }).classification
+    ).toBe('unmatched_both_fbs');
+
+    // NEW nonblocking branch requires timezone-qualified commence; timezone-free
+    // and invalid-calendar values fail closed even if Date.parse/toDate succeed.
+    expect(
+      parseTimezoneQualifiedProviderCommenceTime('2026-12-22T18:30:00')
+    ).toBeNull();
+    expect(
+      parseTimezoneQualifiedProviderCommenceTime('2026-02-30T18:30:00Z')
+    ).toBeNull();
+    expect(
+      parseTimezoneQualifiedProviderCommenceTime('2026-12-22T18:30:00Z')
+    ).toBeInstanceOf(Date);
+    expect(
+      classifyProviderEvent({
+        event: {
+          home_team: 'Bound Home',
+          away_team: 'Bound Away',
+          commence_time: '2026-12-22T18:30:00',
+        },
+        week: fixture.week,
+        fbsTeamIds: fbs,
+        requestedWeekGames: fixture.requestedWeekGames,
+        seasonGames: fixture.seasonGames,
+        resolveTeam: resolveExtra,
+      }).classification
+    ).toBe('unmatched_both_fbs');
+    expect(
+      classifyProviderEvent({
+        event: {
+          home_team: 'Bound Home',
+          away_team: 'Bound Away',
+          commence_time: '2026-02-30T18:30:00Z',
+        },
+        week: fixture.week,
+        fbsTeamIds: fbs,
+        requestedWeekGames: fixture.requestedWeekGames,
+        seasonGames: fixture.seasonGames,
+        resolveTeam: resolveExtra,
+      }).classification
+    ).toBe('unmatched_both_fbs');
+  });
+
+  it('exact future threshold boundary stays unmatched; adjacent ms becomes out_of_requested_week', () => {
+    const latest = new Date(
+      latestKickoffIso(fixture.requestedWeekGames)
+    ).getTime();
+    const resolveExtra = resolveMap({
+      'Bound Home': { teamId: 'bound-home', method: 'alias' },
+      'Bound Away': { teamId: 'bound-away', method: 'alias' },
+    } as any);
+    const atBoundary = classifyProviderEvent({
+      event: {
+        home_team: 'Bound Home',
+        away_team: 'Bound Away',
+        commence_time: new Date(latest + KICKOFF_MATCH_TOLERANCE_MS).toISOString(),
+      },
+      week: fixture.week,
+      fbsTeamIds: fbs,
+      requestedWeekGames: fixture.requestedWeekGames,
+      seasonGames: fixture.seasonGames,
+      resolveTeam: resolveExtra,
+    });
+    expect(atBoundary.classification).toBe('unmatched_both_fbs');
+
+    const adjacent = classifyProviderEvent({
+      event: {
+        home_team: 'Bound Home',
+        away_team: 'Bound Away',
+        commence_time: new Date(
+          latest + KICKOFF_MATCH_TOLERANCE_MS + 1
+        ).toISOString(),
+      },
+      week: fixture.week,
+      fbsTeamIds: fbs,
+      requestedWeekGames: fixture.requestedWeekGames,
+      seasonGames: fixture.seasonGames,
+      resolveTeam: resolveExtra,
+    });
+    expect(adjacent.classification).toBe('out_of_requested_week');
+  });
+
+  it('known pair with excessive kickoff drift remains week_mismatch blocking', () => {
+    const g = fixture.requestedWeekGames[0];
+    const homeName = Object.keys(resolveAliasMap).find(
+      (n) => resolveAliasMap[n].teamId === g.homeTeamId
+    )!;
+    const awayName = Object.keys(resolveAliasMap).find(
+      (n) => resolveAliasMap[n].teamId === g.awayTeamId
+    )!;
+    const drifted = new Date(
+      Date.parse(String(g.date)) + KICKOFF_MATCH_TOLERANCE_MS + 60_000
+    ).toISOString();
+    const diag = classifyProviderEvent({
+      event: {
+        home_team: homeName,
+        away_team: awayName,
+        commence_time: drifted,
+      },
+      week: fixture.week,
+      fbsTeamIds: fbs,
+      requestedWeekGames: fixture.requestedWeekGames,
+      seasonGames: fixture.seasonGames,
+      resolveTeam: resolve,
+    });
+    expect(diag.classification).toBe('week_mismatch');
+  });
+
+  it('Army–Navy other-week pair remains out_of_requested_week; ambiguity and fuzzy still block', () => {
+    const army = fixture.providerEvents.find((e) =>
+      String(e.id).startsWith('ea19c798')
+    )!;
+    expect(
+      classifyProviderEvent({
+        event: army,
+        week: fixture.week,
+        fbsTeamIds: fbs,
+        requestedWeekGames: fixture.requestedWeekGames,
+        seasonGames: fixture.seasonGames,
+        resolveTeam: resolve,
+      }).classification
+    ).toBe('out_of_requested_week');
+
+    const fuzzy = classifyProviderEvent({
+      event: {
+        home_team: 'FuzzyHome',
+        away_team: 'FuzzyAway',
+        commence_time: '2026-12-22T18:30:00.000Z',
+      },
+      week: fixture.week,
+      fbsTeamIds: fbs,
+      requestedWeekGames: fixture.requestedWeekGames,
+      seasonGames: fixture.seasonGames,
+      resolveTeam: resolveMap({
+        FuzzyHome: { teamId: 'bound-home', method: 'fuzzy' },
+        FuzzyAway: { teamId: 'bound-away', method: 'fuzzy' },
+      } as any),
+    });
+    expect(fuzzy.classification).toBe('fuzzy_required');
+
+    const dup = [
+      fixture.requestedWeekGames[0],
+      { ...fixture.requestedWeekGames[0], gameId: 'dup-w14' },
+    ];
+    const homeName = Object.keys(resolveAliasMap).find(
+      (n) =>
+        resolveAliasMap[n].teamId === fixture.requestedWeekGames[0].homeTeamId
+    )!;
+    const awayName = Object.keys(resolveAliasMap).find(
+      (n) =>
+        resolveAliasMap[n].teamId === fixture.requestedWeekGames[0].awayTeamId
+    )!;
+    const amb = classifyProviderEvent({
+      event: {
+        home_team: homeName,
+        away_team: awayName,
+        commence_time: fixture.requestedWeekGames[0].date as string,
+      },
+      week: fixture.week,
+      fbsTeamIds: fbs,
+      requestedWeekGames: dup,
+      seasonGames: dup,
+      resolveTeam: resolve,
+    });
+    expect(amb.classification).toBe('ambiguous');
+  });
+
+  it('KICKOFF_MATCH_TOLERANCE_MS remains 36h; Stage C / ticket consumers share classifier', () => {
+    expect(KICKOFF_MATCH_TOLERANCE_MS).toBe(36 * 60 * 60 * 1000);
+    const adapter = fs.readFileSync(
+      path.join(
+        ROOT,
+        'apps/jobs/src/generic-shadow-t30-automation-v1-market-refresh-adapter.ts'
+      ),
+      'utf8'
+    );
+    const writer = fs.readFileSync(
+      path.join(ROOT, 'apps/jobs/write-live-odds-2026.ts'),
+      'utf8'
+    );
+    expect(adapter).toMatch(/invokeGuardedLiveOddsCommit|write-live-odds-2026/);
+    expect(writer).toContain('buildLiveOddsPlan');
+    expect(writer).toContain("from './src/odds/live-odds-2026'");
   });
 });

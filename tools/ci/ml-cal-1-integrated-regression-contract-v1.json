@@ -1,7 +1,12 @@
 {
   "contract_name": "ml-cal-1-integrated-regression-v1",
   "inventory_contract_version": 1,
-  "identity_sha256": "570374d81a866127d8017d146e173555df5318854d5944e197680cd74e921edb",
+  "identity_sha256": "a770b88063ccbb115057dd204de043800136d8041005769ffa81cbf55cf37500",
+  "identity_count": 627,
+  "original_frozen_identity_sha256": "570374d81a866127d8017d146e173555df5318854d5944e197680cd74e921edb",
+  "original_frozen_identity_count": 615,
+  "authorized_additive_identity_count": 12,
+  "authorized_additive_note": "P0 Live Odds future temporal-scope repair identities in live-odds-2026.test.ts; excluding them reproduces original_frozen_identity_sha256",
   "pins": {
     "apps/jobs/__tests__/ml-cal-1-capture-binding-g3.test.ts": {
       "oid": "472fe71eeb471ef1e4e52a57862a71ed5a1d3037",

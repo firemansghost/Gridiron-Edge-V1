@@ -146,6 +146,91 @@ export function toDate(value: Date | string | null | undefined): Date | null {
   return d;
 }
 
+/**
+ * Strict Odds API commence_time parser for the NEW future unmatched-FBS
+ * temporal-exclusion branch only. Requires an explicitly timezone-qualified
+ * ISO-8601 timestamp (Z or numeric ±HH:MM / ±HHMM offset) and rejects
+ * timezone-free strings, invalid calendars, and malformed values even when
+ * Date.parse / toDate would succeed. Does not alter historical matching.
+ */
+export function parseTimezoneQualifiedProviderCommenceTime(
+  raw: string | null | undefined
+): Date | null {
+  if (raw == null || typeof raw !== 'string') return null;
+  const s = raw.trim();
+  const m = s.match(
+    /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(Z|[+-]\d{2}:?\d{2})$/
+  );
+  if (!m) return null;
+
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const hour = Number(m[4]);
+  const minute = Number(m[5]);
+  const second = Number(m[6] ?? '0');
+  const fracRaw = m[7] ?? '';
+  const millis = fracRaw
+    ? Number((fracRaw + '000').slice(0, 3))
+    : 0;
+  if (
+    !Number.isInteger(year) ||
+    !Number.isInteger(month) ||
+    !Number.isInteger(day) ||
+    !Number.isInteger(hour) ||
+    !Number.isInteger(minute) ||
+    !Number.isInteger(second) ||
+    !Number.isInteger(millis) ||
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > 31 ||
+    hour > 23 ||
+    minute > 59 ||
+    second > 59 ||
+    millis < 0 ||
+    millis > 999
+  ) {
+    return null;
+  }
+
+  // Reject invalid calendars that Date would roll (e.g. 2026-02-30).
+  const utcProbe = new Date(Date.UTC(year, month - 1, day, hour, minute, second, millis));
+  if (
+    utcProbe.getUTCFullYear() !== year ||
+    utcProbe.getUTCMonth() + 1 !== month ||
+    utcProbe.getUTCDate() !== day ||
+    utcProbe.getUTCHours() !== hour ||
+    utcProbe.getUTCMinutes() !== minute ||
+    utcProbe.getUTCSeconds() !== second ||
+    utcProbe.getUTCMilliseconds() !== millis
+  ) {
+    return null;
+  }
+
+  const offsetToken = m[8];
+  let utcMs: number;
+  if (offsetToken === 'Z') {
+    utcMs = Date.UTC(year, month - 1, day, hour, minute, second, millis);
+  } else {
+    const sign = offsetToken[0] === '-' ? -1 : 1;
+    const compact = offsetToken.slice(1).replace(':', '');
+    if (!/^\d{4}$/.test(compact)) return null;
+    const offH = Number(compact.slice(0, 2));
+    const offM = Number(compact.slice(2, 4));
+    if (offH > 23 || offM > 59) return null;
+    utcMs =
+      Date.UTC(year, month - 1, day, hour, minute, second, millis) -
+      sign * (offH * 60 + offM) * 60_000;
+  }
+
+  const parsed = new Date(s);
+  if (!Number.isFinite(parsed.getTime())) return null;
+  // Require the timezone-aware parse to agree with the explicit components.
+  if (Math.abs(parsed.getTime() - utcMs) > 0) return null;
+  return parsed;
+}
+
 export function withinKickoffTolerance(
   a: Date | string,
   b: Date | string,
@@ -660,6 +745,44 @@ export function classifyProviderEvent(options: {
       candidateGameIds: anyUnique.map((g) => g.gameId),
       detail: `DB week(s)=${[...new Set(anyUnique.map((g) => g.week))].join(',')}; requested=${week}; no commence_time`,
     };
+  }
+
+  // Both authoritative FBS; no requested-week pair and no season pair either orientation.
+  // Narrow future-only escape: timezone-qualified commence strictly after latest
+  // requested-week kickoff + KICKOFF_MATCH_TOLERANCE_MS. Does not treat gaps between
+  // individual kickoff windows or earlier unmatched events as out-of-scope. Does not
+  // assert postseason identity. Timezone-free / invalid-calendar commence fails closed.
+  const strictCommence = parseTimezoneQualifiedProviderCommenceTime(
+    event.commence_time
+  );
+  if (strictCommence && requestedWeekGames.length > 0) {
+    const requestedKickoffs: Date[] = [];
+    for (const g of requestedWeekGames) {
+      const d = toDate(g.date);
+      if (d) requestedKickoffs.push(d);
+    }
+    if (
+      requestedKickoffs.length === requestedWeekGames.length &&
+      requestedKickoffs.length > 0
+    ) {
+      let latestRequestedKickoff = requestedKickoffs[0];
+      for (const d of requestedKickoffs) {
+        if (d.getTime() > latestRequestedKickoff.getTime()) {
+          latestRequestedKickoff = d;
+        }
+      }
+      const futureThresholdMs =
+        latestRequestedKickoff.getTime() + KICKOFF_MATCH_TOLERANCE_MS;
+      if (strictCommence.getTime() > futureThresholdMs) {
+        return {
+          ...base,
+          classification: 'out_of_requested_week',
+          candidateGameIds: requestedNear.map((g) => g.gameId),
+          detail:
+            'both authoritative FBS; no season Game pair; timezone-qualified commence_time strictly after latest requested-week kickoff plus kickoff tolerance (outside requested temporal scope)',
+        };
+      }
+    }
   }
 
   return {

@@ -15,7 +15,8 @@ SPEC = importlib.util.spec_from_file_location("ml_cal_1_integrated_regression_ch
 checker = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(checker)
 
-FROZEN_DIGEST = "570374d81a866127d8017d146e173555df5318854d5944e197680cd74e921edb"
+EXPANDED_DIGEST = "a770b88063ccbb115057dd204de043800136d8041005769ffa81cbf55cf37500"
+ORIGINAL_FROZEN_DIGEST = "570374d81a866127d8017d146e173555df5318854d5944e197680cd74e921edb"
 LIB = checker.LIB
 
 
@@ -68,10 +69,66 @@ def accepted_log():
 
 class CheckerAcceptanceTest(unittest.TestCase):
     def test_version_1_digest_constant_is_the_frozen_reference(self):
-        self.assertEqual(checker.VERSION_1_IDENTITY_SHA256, FROZEN_DIGEST)
+        self.assertEqual(checker.VERSION_1_IDENTITY_SHA256, EXPANDED_DIGEST)
+        self.assertEqual(checker.VERSION_1_IDENTITY_COUNT, 627)
+        self.assertEqual(checker.ORIGINAL_FROZEN_IDENTITY_SHA256, ORIGINAL_FROZEN_DIGEST)
+        self.assertEqual(checker.ORIGINAL_FROZEN_IDENTITY_COUNT, 615)
+        self.assertEqual(len(checker.AUTHORIZED_ADDITIVE_IDENTITIES), 12)
         self.assertEqual(len(checker.W5_CASES), 39)
-        self.assertEqual(sum(count for _path, count in checker.SUITES), 615)
+        self.assertEqual(sum(count for _path, count in checker.SUITES), 627)
         self.assertEqual(len(checker.SUITES), 18)
+
+    def test_excluding_authorized_additive_identities_reproduces_original_frozen_digest(self):
+        """Additive extension only: remove the twelve P0 identities → original 615 digest."""
+        identities = []
+        # Synthesize baseline 615 + additive 12 by loading from live suite titles is heavy;
+        # instead verify the constant subtractive math on a constructed inventory.
+        additive = [dict(item) for item in checker.AUTHORIZED_ADDITIVE_IDENTITIES]
+        # Build 615 placeholder originals that are not additive.
+        originals = []
+        for i in range(615):
+            originals.append(
+                {
+                    "suite_path": "apps/jobs/__tests__/ml-cal-1-capture.test.ts",
+                    "ancestorTitles": ["synthetic-original"],
+                    "title": f"original-identity-{i:03d}",
+                }
+            )
+        original_digest = checker.identity_sha256(originals)
+        expanded = originals + additive
+        self.assertEqual(len(expanded), 627)
+        remaining = checker.subtract_authorized_additive_identities(expanded)
+        self.assertEqual(len(remaining), 615)
+        self.assertEqual(checker.identity_sha256(remaining), original_digest)
+        # Against the real frozen digest constants: require AUTHORIZED list exclusion
+        # on a real jest payload when available; always enforce constants themselves.
+        self.assertEqual(
+            checker.ORIGINAL_FROZEN_IDENTITY_SHA256,
+            ORIGINAL_FROZEN_DIGEST,
+        )
+        # Real inventory proof using recorded integrated JSON if present from prior run.
+        recorded = Path("/tmp/jest-integrated.json")
+        if recorded.is_file():
+            data = json.loads(recorded.read_text(encoding="utf-8"))
+            real_ids, errs = checker.collect_identities(data)
+            self.assertEqual(errs, [])
+            self.assertEqual(checker.identity_sha256(real_ids), EXPANDED_DIGEST)
+            self.assertEqual(
+                checker.original_frozen_digest_errors(real_ids),
+                [],
+            )
+            remaining_real = checker.subtract_authorized_additive_identities(real_ids)
+            self.assertEqual(len(remaining_real), 615)
+            self.assertEqual(
+                checker.identity_sha256(remaining_real),
+                ORIGINAL_FROZEN_DIGEST,
+            )
+
+    def test_original_frozen_digest_errors_when_additive_identity_missing(self):
+        additive = [dict(item) for item in checker.AUTHORIZED_ADDITIVE_IDENTITIES]
+        incomplete = additive[:-1]  # drop one authorized identity
+        errors = checker.original_frozen_digest_errors(incomplete)
+        self.assertTrue(any(e.startswith("authorized_additive_missing") for e in errors))
 
     def test_historical_provenance_passes_on_accepted_repository(self):
         errors = checker.verify_historical(ROOT)

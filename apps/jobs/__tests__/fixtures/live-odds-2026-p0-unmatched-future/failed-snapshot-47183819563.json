@@ -1,0 +1,814 @@
+{
+  "sourceRunId": 47183819563,
+  "artifactId": 15764481287,
+  "artifactDigest": "sha256:e762930dcfb65d1b3c6c67e37de7ce9657a91d78a383addaeb192f56caa2ff94",
+  "season": 2026,
+  "week": 14,
+  "requestedWeekGames": [
+    {
+      "gameId": "2026-wk14-jacksonville-state-liberty",
+      "season": 2026,
+      "week": 14,
+      "homeTeamId": "liberty",
+      "awayTeamId": "jacksonville-state",
+      "date": "2026-12-04T23:00:00.000Z"
+    },
+    {
+      "gameId": "2026-wk14-louisiana-tech-georgia-southern",
+      "season": 2026,
+      "week": 14,
+      "homeTeamId": "georgia-southern",
+      "awayTeamId": "louisiana-tech",
+      "date": "2026-12-05T00:00:00.000Z"
+    },
+    {
+      "gameId": "2026-wk14-san-diego-state-boise-state",
+      "season": 2026,
+      "week": 14,
+      "homeTeamId": "boise-state",
+      "awayTeamId": "san-diego-state",
+      "date": "2026-12-05T01:00:00.000Z"
+    },
+    {
+      "gameId": "2026-wk14-texas-tech-utah",
+      "season": 2026,
+      "week": 14,
+      "homeTeamId": "utah",
+      "awayTeamId": "texas-tech",
+      "date": "2026-12-05T01:00:00.000Z"
+    },
+    {
+      "gameId": "2026-wk14-north-dakota-state-new-mexico",
+      "season": 2026,
+      "week": 14,
+      "homeTeamId": "new-mexico",
+      "awayTeamId": "north-dakota-state",
+      "date": "2026-12-05T02:00:00.000Z"
+    },
+    {
+      "gameId": "2026-wk14-toledo-buffalo",
+      "season": 2026,
+      "week": 14,
+      "homeTeamId": "buffalo",
+      "awayTeamId": "toledo",
+      "date": "2026-12-05T17:00:00.000Z"
+    },
+    {
+      "gameId": "2026-wk14-wake-forest-miami",
+      "season": 2026,
+      "week": 14,
+      "homeTeamId": "miami",
+      "awayTeamId": "wake-forest",
+      "date": "2026-12-05T17:00:00.000Z"
+    },
+    {
+      "gameId": "2026-wk14-texas-georgia",
+      "season": 2026,
+      "week": 14,
+      "homeTeamId": "georgia",
+      "awayTeamId": "texas",
+      "date": "2026-12-05T21:00:00.000Z"
+    },
+    {
+      "gameId": "2026-wk14-indiana-ucla",
+      "season": 2026,
+      "week": 14,
+      "homeTeamId": "ucla",
+      "awayTeamId": "indiana",
+      "date": "2026-12-06T01:00:00.000Z"
+    },
+    {
+      "gameId": "2026-wk14-north-texas-utsa",
+      "season": 2026,
+      "week": 14,
+      "homeTeamId": "utsa",
+      "awayTeamId": "north-texas",
+      "date": "2026-12-06T01:00:00.000Z"
+    }
+  ],
+  "seasonGames": [
+    {
+      "gameId": "2026-wk14-jacksonville-state-liberty",
+      "season": 2026,
+      "week": 14,
+      "homeTeamId": "liberty",
+      "awayTeamId": "jacksonville-state",
+      "date": "2026-12-04T23:00:00.000Z"
+    },
+    {
+      "gameId": "2026-wk14-louisiana-tech-georgia-southern",
+      "season": 2026,
+      "week": 14,
+      "homeTeamId": "georgia-southern",
+      "awayTeamId": "louisiana-tech",
+      "date": "2026-12-05T00:00:00.000Z"
+    },
+    {
+      "gameId": "2026-wk14-san-diego-state-boise-state",
+      "season": 2026,
+      "week": 14,
+      "homeTeamId": "boise-state",
+      "awayTeamId": "san-diego-state",
+      "date": "2026-12-05T01:00:00.000Z"
+    },
+    {
+      "gameId": "2026-wk14-texas-tech-utah",
+      "season": 2026,
+      "week": 14,
+      "homeTeamId": "utah",
+      "awayTeamId": "texas-tech",
+      "date": "2026-12-05T01:00:00.000Z"
+    },
+    {
+      "gameId": "2026-wk14-north-dakota-state-new-mexico",
+      "season": 2026,
+      "week": 14,
+      "homeTeamId": "new-mexico",
+      "awayTeamId": "north-dakota-state",
+      "date": "2026-12-05T02:00:00.000Z"
+    },
+    {
+      "gameId": "2026-wk14-toledo-buffalo",
+      "season": 2026,
+      "week": 14,
+      "homeTeamId": "buffalo",
+      "awayTeamId": "toledo",
+      "date": "2026-12-05T17:00:00.000Z"
+    },
+    {
+      "gameId": "2026-wk14-wake-forest-miami",
+      "season": 2026,
+      "week": 14,
+      "homeTeamId": "miami",
+      "awayTeamId": "wake-forest",
+      "date": "2026-12-05T17:00:00.000Z"
+    },
+    {
+      "gameId": "2026-wk14-texas-georgia",
+      "season": 2026,
+      "week": 14,
+      "homeTeamId": "georgia",
+      "awayTeamId": "texas",
+      "date": "2026-12-05T21:00:00.000Z"
+    },
+    {
+      "gameId": "2026-wk14-indiana-ucla",
+      "season": 2026,
+      "week": 14,
+      "homeTeamId": "ucla",
+      "awayTeamId": "indiana",
+      "date": "2026-12-06T01:00:00.000Z"
+    },
+    {
+      "gameId": "2026-wk14-north-texas-utsa",
+      "season": 2026,
+      "week": 14,
+      "homeTeamId": "utsa",
+      "awayTeamId": "north-texas",
+      "date": "2026-12-06T01:00:00.000Z"
+    },
+    {
+      "gameId": "2026-wk15-navy-army",
+      "season": 2026,
+      "week": 15,
+      "homeTeamId": "army",
+      "awayTeamId": "navy",
+      "date": "2026-12-12T20:00:00.000Z"
+    }
+  ],
+  "providerEvents": [
+    {
+      "id": "b1917ee07022b77bfd3b3d8be9123f28",
+      "away_team": "Jacksonville State Gamecocks",
+      "home_team": "Liberty Flames",
+      "commence_time": "2026-12-04T23:00:00Z",
+      "bookmakers": [
+        {
+          "key": "draftkings",
+          "title": "DraftKings",
+          "last_update": "2026-12-03T19:20:40Z",
+          "markets": [
+            {
+              "key": "spreads",
+              "outcomes": [
+                {
+                  "name": "Liberty Flames",
+                  "point": -3.5
+                },
+                {
+                  "name": "Jacksonville State Gamecocks",
+                  "point": 3.5
+                }
+              ]
+            },
+            {
+              "key": "totals",
+              "outcomes": [
+                {
+                  "name": "Over",
+                  "point": 50.5
+                },
+                {
+                  "name": "Under",
+                  "point": 50.5
+                }
+              ]
+            },
+            {
+              "key": "h2h",
+              "outcomes": [
+                {
+                  "name": "Liberty Flames",
+                  "price": -150
+                },
+                {
+                  "name": "Jacksonville State Gamecocks",
+                  "price": 130
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "948338a4774b4264af4f2c4b4d603099",
+      "away_team": "Louisiana Tech Bulldogs",
+      "home_team": "Georgia Southern Eagles",
+      "commence_time": "2026-12-05T00:00:00Z",
+      "bookmakers": [
+        {
+          "key": "draftkings",
+          "title": "DraftKings",
+          "last_update": "2026-12-03T19:20:40Z",
+          "markets": [
+            {
+              "key": "spreads",
+              "outcomes": [
+                {
+                  "name": "Georgia Southern Eagles",
+                  "point": -3.5
+                },
+                {
+                  "name": "Louisiana Tech Bulldogs",
+                  "point": 3.5
+                }
+              ]
+            },
+            {
+              "key": "totals",
+              "outcomes": [
+                {
+                  "name": "Over",
+                  "point": 50.5
+                },
+                {
+                  "name": "Under",
+                  "point": 50.5
+                }
+              ]
+            },
+            {
+              "key": "h2h",
+              "outcomes": [
+                {
+                  "name": "Georgia Southern Eagles",
+                  "price": -150
+                },
+                {
+                  "name": "Louisiana Tech Bulldogs",
+                  "price": 130
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "a91ec7ebf1a48ebc073c185bcc4feff5",
+      "away_team": "San Diego State Aztecs",
+      "home_team": "Boise State Broncos",
+      "commence_time": "2026-12-05T01:00:00Z",
+      "bookmakers": [
+        {
+          "key": "draftkings",
+          "title": "DraftKings",
+          "last_update": "2026-12-03T19:20:40Z",
+          "markets": [
+            {
+              "key": "spreads",
+              "outcomes": [
+                {
+                  "name": "Boise State Broncos",
+                  "point": -3.5
+                },
+                {
+                  "name": "San Diego State Aztecs",
+                  "point": 3.5
+                }
+              ]
+            },
+            {
+              "key": "totals",
+              "outcomes": [
+                {
+                  "name": "Over",
+                  "point": 50.5
+                },
+                {
+                  "name": "Under",
+                  "point": 50.5
+                }
+              ]
+            },
+            {
+              "key": "h2h",
+              "outcomes": [
+                {
+                  "name": "Boise State Broncos",
+                  "price": -150
+                },
+                {
+                  "name": "San Diego State Aztecs",
+                  "price": 130
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "f88bd531ffad85e814601239984360c9",
+      "away_team": "Texas Tech Red Raiders",
+      "home_team": "Utah Utes",
+      "commence_time": "2026-12-05T01:00:00Z",
+      "bookmakers": [
+        {
+          "key": "draftkings",
+          "title": "DraftKings",
+          "last_update": "2026-12-03T19:20:40Z",
+          "markets": [
+            {
+              "key": "spreads",
+              "outcomes": [
+                {
+                  "name": "Utah Utes",
+                  "point": -3.5
+                },
+                {
+                  "name": "Texas Tech Red Raiders",
+                  "point": 3.5
+                }
+              ]
+            },
+            {
+              "key": "totals",
+              "outcomes": [
+                {
+                  "name": "Over",
+                  "point": 50.5
+                },
+                {
+                  "name": "Under",
+                  "point": 50.5
+                }
+              ]
+            },
+            {
+              "key": "h2h",
+              "outcomes": [
+                {
+                  "name": "Utah Utes",
+                  "price": -150
+                },
+                {
+                  "name": "Texas Tech Red Raiders",
+                  "price": 130
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "30ee5ae0bc59c273c7af14e8d87d3e05",
+      "away_team": "North Dakota State Bison",
+      "home_team": "New Mexico Lobos",
+      "commence_time": "2026-12-05T02:00:00Z",
+      "bookmakers": [
+        {
+          "key": "draftkings",
+          "title": "DraftKings",
+          "last_update": "2026-12-03T19:20:40Z",
+          "markets": [
+            {
+              "key": "spreads",
+              "outcomes": [
+                {
+                  "name": "New Mexico Lobos",
+                  "point": -3.5
+                },
+                {
+                  "name": "North Dakota State Bison",
+                  "point": 3.5
+                }
+              ]
+            },
+            {
+              "key": "totals",
+              "outcomes": [
+                {
+                  "name": "Over",
+                  "point": 50.5
+                },
+                {
+                  "name": "Under",
+                  "point": 50.5
+                }
+              ]
+            },
+            {
+              "key": "h2h",
+              "outcomes": [
+                {
+                  "name": "New Mexico Lobos",
+                  "price": -150
+                },
+                {
+                  "name": "North Dakota State Bison",
+                  "price": 130
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "b068208fbe9e48086225135cd7490938",
+      "away_team": "Toledo Rockets",
+      "home_team": "Buffalo Bulls",
+      "commence_time": "2026-12-05T17:00:00Z",
+      "bookmakers": [
+        {
+          "key": "draftkings",
+          "title": "DraftKings",
+          "last_update": "2026-12-03T19:20:40Z",
+          "markets": [
+            {
+              "key": "spreads",
+              "outcomes": [
+                {
+                  "name": "Buffalo Bulls",
+                  "point": -3.5
+                },
+                {
+                  "name": "Toledo Rockets",
+                  "point": 3.5
+                }
+              ]
+            },
+            {
+              "key": "totals",
+              "outcomes": [
+                {
+                  "name": "Over",
+                  "point": 50.5
+                },
+                {
+                  "name": "Under",
+                  "point": 50.5
+                }
+              ]
+            },
+            {
+              "key": "h2h",
+              "outcomes": [
+                {
+                  "name": "Buffalo Bulls",
+                  "price": -150
+                },
+                {
+                  "name": "Toledo Rockets",
+                  "price": 130
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "7343d0c535f8836e761813fdfa88c9f1",
+      "away_team": "Wake Forest Demon Deacons",
+      "home_team": "Miami Hurricanes",
+      "commence_time": "2026-12-05T17:00:00Z",
+      "bookmakers": [
+        {
+          "key": "draftkings",
+          "title": "DraftKings",
+          "last_update": "2026-12-03T19:20:40Z",
+          "markets": [
+            {
+              "key": "spreads",
+              "outcomes": [
+                {
+                  "name": "Miami Hurricanes",
+                  "point": -3.5
+                },
+                {
+                  "name": "Wake Forest Demon Deacons",
+                  "point": 3.5
+                }
+              ]
+            },
+            {
+              "key": "totals",
+              "outcomes": [
+                {
+                  "name": "Over",
+                  "point": 50.5
+                },
+                {
+                  "name": "Under",
+                  "point": 50.5
+                }
+              ]
+            },
+            {
+              "key": "h2h",
+              "outcomes": [
+                {
+                  "name": "Miami Hurricanes",
+                  "price": -150
+                },
+                {
+                  "name": "Wake Forest Demon Deacons",
+                  "price": 130
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "10779f897a0eba5e7c3d5805ba179cdf",
+      "away_team": "Texas Longhorns",
+      "home_team": "Georgia Bulldogs",
+      "commence_time": "2026-12-05T21:00:00Z",
+      "bookmakers": [
+        {
+          "key": "draftkings",
+          "title": "DraftKings",
+          "last_update": "2026-12-03T19:20:40Z",
+          "markets": [
+            {
+              "key": "spreads",
+              "outcomes": [
+                {
+                  "name": "Georgia Bulldogs",
+                  "point": -3.5
+                },
+                {
+                  "name": "Texas Longhorns",
+                  "point": 3.5
+                }
+              ]
+            },
+            {
+              "key": "totals",
+              "outcomes": [
+                {
+                  "name": "Over",
+                  "point": 50.5
+                },
+                {
+                  "name": "Under",
+                  "point": 50.5
+                }
+              ]
+            },
+            {
+              "key": "h2h",
+              "outcomes": [
+                {
+                  "name": "Georgia Bulldogs",
+                  "price": -150
+                },
+                {
+                  "name": "Texas Longhorns",
+                  "price": 130
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "95fd102b4a525d900e4ef4991a705bba",
+      "away_team": "UCLA Bruins",
+      "home_team": "Indiana Hoosiers",
+      "commence_time": "2026-12-06T01:00:00Z",
+      "bookmakers": [
+        {
+          "key": "draftkings",
+          "title": "DraftKings",
+          "last_update": "2026-12-03T19:20:40Z",
+          "markets": [
+            {
+              "key": "spreads",
+              "outcomes": [
+                {
+                  "name": "Indiana Hoosiers",
+                  "point": -3.5
+                },
+                {
+                  "name": "UCLA Bruins",
+                  "point": 3.5
+                }
+              ]
+            },
+            {
+              "key": "totals",
+              "outcomes": [
+                {
+                  "name": "Over",
+                  "point": 50.5
+                },
+                {
+                  "name": "Under",
+                  "point": 50.5
+                }
+              ]
+            },
+            {
+              "key": "h2h",
+              "outcomes": [
+                {
+                  "name": "Indiana Hoosiers",
+                  "price": -150
+                },
+                {
+                  "name": "UCLA Bruins",
+                  "price": 130
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "12e7bc89aa0d4e8b7670d859e27b4aa2",
+      "away_team": "North Texas Mean Green",
+      "home_team": "UTSA Roadrunners",
+      "commence_time": "2026-12-06T01:00:00Z",
+      "bookmakers": [
+        {
+          "key": "draftkings",
+          "title": "DraftKings",
+          "last_update": "2026-12-03T19:20:40Z",
+          "markets": [
+            {
+              "key": "spreads",
+              "outcomes": [
+                {
+                  "name": "UTSA Roadrunners",
+                  "point": -3.5
+                },
+                {
+                  "name": "North Texas Mean Green",
+                  "point": 3.5
+                }
+              ]
+            },
+            {
+              "key": "totals",
+              "outcomes": [
+                {
+                  "name": "Over",
+                  "point": 50.5
+                },
+                {
+                  "name": "Under",
+                  "point": 50.5
+                }
+              ]
+            },
+            {
+              "key": "h2h",
+              "outcomes": [
+                {
+                  "name": "UTSA Roadrunners",
+                  "price": -150
+                },
+                {
+                  "name": "North Texas Mean Green",
+                  "price": 130
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ea19c798fc1f9c5f8c38a3a60be9448f",
+      "away_team": "Navy Midshipmen",
+      "home_team": "Army Black Knights",
+      "commence_time": "2026-12-12T20:00:00Z",
+      "bookmakers": []
+    },
+    {
+      "id": "f009fa70a49dbbb086cac6fd37683994",
+      "away_team": "Delaware Blue Hens",
+      "home_team": "Miami (OH) RedHawks",
+      "commence_time": "2026-12-22T18:30:00Z",
+      "bookmakers": [
+        {
+          "key": "draftkings",
+          "title": "DraftKings",
+          "last_update": "2026-12-03T19:20:40Z",
+          "markets": [
+            {
+              "key": "spreads",
+              "outcomes": [
+                {
+                  "name": "Miami (OH) RedHawks",
+                  "point": -3.5
+                },
+                {
+                  "name": "Delaware Blue Hens",
+                  "point": 3.5
+                }
+              ]
+            },
+            {
+              "key": "totals",
+              "outcomes": [
+                {
+                  "name": "Over",
+                  "point": 50.5
+                },
+                {
+                  "name": "Under",
+                  "point": 50.5
+                }
+              ]
+            },
+            {
+              "key": "h2h",
+              "outcomes": [
+                {
+                  "name": "Miami (OH) RedHawks",
+                  "price": -150
+                },
+                {
+                  "name": "Delaware Blue Hens",
+                  "price": 130
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "offendingEventId": "f009fa70a49dbbb086cac6fd37683994",
+  "expectedClassifications": {
+    "b1917ee07022b77bfd3b3d8be9123f28": "matched_requested_week",
+    "948338a4774b4264af4f2c4b4d603099": "matched_requested_week",
+    "a91ec7ebf1a48ebc073c185bcc4feff5": "matched_requested_week",
+    "f88bd531ffad85e814601239984360c9": "matched_requested_week",
+    "30ee5ae0bc59c273c7af14e8d87d3e05": "matched_requested_week",
+    "b068208fbe9e48086225135cd7490938": "matched_requested_week",
+    "7343d0c535f8836e761813fdfa88c9f1": "matched_requested_week",
+    "10779f897a0eba5e7c3d5805ba179cdf": "matched_requested_week",
+    "95fd102b4a525d900e4ef4991a705bba": "matched_requested_week",
+    "12e7bc89aa0d4e8b7670d859e27b4aa2": "matched_requested_week",
+    "ea19c798fc1f9c5f8c38a3a60be9448f": "out_of_requested_week",
+    "f009fa70a49dbbb086cac6fd37683994": "unmatched_both_fbs"
+  },
+  "expectedClassificationsAfterRepair": {
+    "b1917ee07022b77bfd3b3d8be9123f28": "matched_requested_week",
+    "948338a4774b4264af4f2c4b4d603099": "matched_requested_week",
+    "a91ec7ebf1a48ebc073c185bcc4feff5": "matched_requested_week",
+    "f88bd531ffad85e814601239984360c9": "matched_requested_week",
+    "30ee5ae0bc59c273c7af14e8d87d3e05": "matched_requested_week",
+    "b068208fbe9e48086225135cd7490938": "matched_requested_week",
+    "7343d0c535f8836e761813fdfa88c9f1": "matched_requested_week",
+    "10779f897a0eba5e7c3d5805ba179cdf": "matched_requested_week",
+    "95fd102b4a525d900e4ef4991a705bba": "matched_requested_week",
+    "12e7bc89aa0d4e8b7670d859e27b4aa2": "matched_requested_week",
+    "ea19c798fc1f9c5f8c38a3a60be9448f": "out_of_requested_week",
+    "f009fa70a49dbbb086cac6fd37683994": "out_of_requested_week"
+  },
+  "fixtureKind": "reduced_reproduction",
+  "fixtureLimitation": "Twelve provider events from failed run 47183819563 diagnostics; synthetic DraftKings books on matched/offending events only. Not a full 590-row MarketLine payload replay.",
+  "sourceCommitReportProposedInsertCount": 590
+}

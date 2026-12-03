@@ -1,0 +1,98 @@
+{
+  "Liberty Flames": {
+    "teamId": "liberty",
+    "method": "alias"
+  },
+  "Jacksonville State Gamecocks": {
+    "teamId": "jacksonville-state",
+    "method": "alias"
+  },
+  "Georgia Southern Eagles": {
+    "teamId": "georgia-southern",
+    "method": "alias"
+  },
+  "Louisiana Tech Bulldogs": {
+    "teamId": "louisiana-tech",
+    "method": "alias"
+  },
+  "Boise State Broncos": {
+    "teamId": "boise-state",
+    "method": "alias"
+  },
+  "San Diego State Aztecs": {
+    "teamId": "san-diego-state",
+    "method": "alias"
+  },
+  "Utah Utes": {
+    "teamId": "utah",
+    "method": "alias"
+  },
+  "Texas Tech Red Raiders": {
+    "teamId": "texas-tech",
+    "method": "alias"
+  },
+  "New Mexico Lobos": {
+    "teamId": "new-mexico",
+    "method": "alias"
+  },
+  "North Dakota State Bison": {
+    "teamId": "north-dakota-state",
+    "method": "alias"
+  },
+  "Buffalo Bulls": {
+    "teamId": "buffalo",
+    "method": "alias"
+  },
+  "Toledo Rockets": {
+    "teamId": "toledo",
+    "method": "alias"
+  },
+  "Miami Hurricanes": {
+    "teamId": "miami",
+    "method": "alias"
+  },
+  "Wake Forest Demon Deacons": {
+    "teamId": "wake-forest",
+    "method": "alias"
+  },
+  "Georgia Bulldogs": {
+    "teamId": "georgia",
+    "method": "alias"
+  },
+  "Texas Longhorns": {
+    "teamId": "texas",
+    "method": "alias"
+  },
+  "Indiana Hoosiers": {
+    "teamId": "indiana",
+    "method": "alias"
+  },
+  "UCLA Bruins": {
+    "teamId": "ucla",
+    "method": "alias"
+  },
+  "UTSA Roadrunners": {
+    "teamId": "utsa",
+    "method": "alias"
+  },
+  "North Texas Mean Green": {
+    "teamId": "north-texas",
+    "method": "alias"
+  },
+  "Army Black Knights": {
+    "teamId": "army",
+    "method": "alias"
+  },
+  "Navy Midshipmen": {
+    "teamId": "navy",
+    "method": "alias"
+  },
+  "Miami (OH) RedHawks": {
+    "teamId": "miami-oh",
+    "method": "alias"
+  },
+  "Delaware Blue Hens": {
+    "teamId": "delaware",
+    "method": "alias"
+  }
+}
