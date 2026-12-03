@@ -662,6 +662,40 @@ export function classifyProviderEvent(options: {
     };
   }
 
+  // Both authoritative FBS; no requested-week pair and no season pair either orientation.
+  // Narrow future-only escape: commence strictly after latest requested-week kickoff +
+  // KICKOFF_MATCH_TOLERANCE_MS. Does not treat gaps between individual kickoff windows
+  // or earlier unmatched events as out-of-scope. Does not assert postseason identity.
+  if (commence && requestedWeekGames.length > 0) {
+    const requestedKickoffs: Date[] = [];
+    for (const g of requestedWeekGames) {
+      const d = toDate(g.date);
+      if (d) requestedKickoffs.push(d);
+    }
+    if (
+      requestedKickoffs.length === requestedWeekGames.length &&
+      requestedKickoffs.length > 0
+    ) {
+      let latestRequestedKickoff = requestedKickoffs[0];
+      for (const d of requestedKickoffs) {
+        if (d.getTime() > latestRequestedKickoff.getTime()) {
+          latestRequestedKickoff = d;
+        }
+      }
+      const futureThresholdMs =
+        latestRequestedKickoff.getTime() + KICKOFF_MATCH_TOLERANCE_MS;
+      if (commence.getTime() > futureThresholdMs) {
+        return {
+          ...base,
+          classification: 'out_of_requested_week',
+          candidateGameIds: requestedNear.map((g) => g.gameId),
+          detail:
+            'both authoritative FBS; no season Game pair; commence_time strictly after latest requested-week kickoff plus kickoff tolerance (outside requested temporal scope)',
+        };
+      }
+    }
+  }
+
   return {
     ...base,
     classification: 'unmatched_both_fbs',
