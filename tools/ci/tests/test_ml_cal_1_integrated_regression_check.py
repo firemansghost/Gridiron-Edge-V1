@@ -15,7 +15,7 @@ SPEC = importlib.util.spec_from_file_location("ml_cal_1_integrated_regression_ch
 checker = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(checker)
 
-FROZEN_DIGEST = "570374d81a866127d8017d146e173555df5318854d5944e197680cd74e921edb"
+FROZEN_DIGEST = "a770b88063ccbb115057dd204de043800136d8041005769ffa81cbf55cf37500"
 LIB = checker.LIB
 
 
@@ -70,7 +70,7 @@ class CheckerAcceptanceTest(unittest.TestCase):
     def test_version_1_digest_constant_is_the_frozen_reference(self):
         self.assertEqual(checker.VERSION_1_IDENTITY_SHA256, FROZEN_DIGEST)
         self.assertEqual(len(checker.W5_CASES), 39)
-        self.assertEqual(sum(count for _path, count in checker.SUITES), 615)
+        self.assertEqual(sum(count for _path, count in checker.SUITES), 627)
         self.assertEqual(len(checker.SUITES), 18)
 
     def test_historical_provenance_passes_on_accepted_repository(self):

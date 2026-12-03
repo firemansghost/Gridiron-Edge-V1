@@ -20,7 +20,7 @@ from pathlib import Path
 
 
 VERSION_1_IDENTITY_SHA256 = (
-    "570374d81a866127d8017d146e173555df5318854d5944e197680cd74e921edb"
+    "a770b88063ccbb115057dd204de043800136d8041005769ffa81cbf55cf37500"
 )
 FORBIDDEN_INTEGRATED_DIGEST = (
     "a3a86d5b181032c6dc7ad555ee0958c80d819b169af200162fd18f8da776568b"
@@ -106,7 +106,7 @@ SUITES = (
     ("apps/jobs/__tests__/generic-shadow-t30-active-week-2026.test.ts", 7),
     ("apps/jobs/__tests__/generic-shadow-t30-automation-v1-scheduled-workflow.test.ts", 8),
     ("apps/jobs/__tests__/grade-bets-2026-workflow.test.ts", 7),
-    ("apps/jobs/__tests__/live-odds-2026.test.ts", 30),
+    ("apps/jobs/__tests__/live-odds-2026.test.ts", 42),
 )
 W5_CASES = (
     ("W5 helper pin + frozen caps", "records frozen caps and pin constants"),
@@ -544,7 +544,7 @@ def classify_data(data, log_text):
         errors.append("failed_tests_present")
     if data["numPendingTests"] != 0 or data["numPendingTestSuites"] != 0 or data["numTodoTests"] != 0:
         errors.append("pending_or_todo_present")
-    if data["numPassedTests"] != 615 or data["numTotalTests"] != 615:
+    if data["numPassedTests"] != 627 or data["numTotalTests"] != 627:
         errors.append(
             f"assertion_count passed={data['numPassedTests']} total={data['numTotalTests']}"
         )
@@ -553,7 +553,7 @@ def classify_data(data, log_text):
     if identities and not any(error.startswith("assertion_identity_duplicate") for error in identity_errors):
         digest = identity_sha256(identities)
         count = len(identities)
-        if digest != VERSION_1_IDENTITY_SHA256 or count != 615:
+        if digest != VERSION_1_IDENTITY_SHA256 or count != 627:
             errors.append(
                 f"identity_sha256_mismatch observed={digest} count={count}"
             )
