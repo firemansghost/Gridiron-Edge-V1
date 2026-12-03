@@ -33,6 +33,7 @@ import {
   normalizeMoneylinePair,
   normalizeSpreadPair,
   normalizeTotalPair,
+  parseTimezoneQualifiedProviderCommenceTime,
   reconcileWithExisting,
   validateAuthoritativeSchedule,
   validateLiveOddsInputs,
@@ -2040,6 +2041,33 @@ describe('P0 future unmatched both-FBS temporal scope repair', () => {
   });
 
   it('replays full 12-event failed snapshot: 10 matched, Army-Navy + future out_of_requested_week, writeSafe', () => {
+    // Reduced reproduction fixture: 12 provider events + synthetic DraftKings books
+    // on matched/offending events. NOT a full 590-row MarketLine payload replay —
+    // original COMMIT report retained for diagnostics; this proves classification
+    // + normalized candidate preservation on identical reduced inputs.
+    expect(fixture.providerEvents).toHaveLength(12);
+
+    const baselineEvents = fixture.providerEvents.filter(
+      (e) => e.id !== fixture.offendingEventId
+    );
+    const baselinePlan = buildLiveOddsPlan({
+      season: 2026,
+      week: fixture.week,
+      mode: 'PREVIEW',
+      fbsTeamIds: ids,
+      requestedWeekGames: fixture.requestedWeekGames,
+      seasonGames: fixture.seasonGames,
+      providerEvents: baselineEvents,
+      providerCalls: 1,
+      providerUsage: {
+        requestsLast: '3',
+        requestsUsed: '45',
+        requestsRemaining: '19955',
+      },
+      existingRows: [],
+      resolveTeam: resolve,
+    });
+
     const plan = buildLiveOddsPlan({
       season: 2026,
       week: fixture.week,
@@ -2058,7 +2086,6 @@ describe('P0 future unmatched both-FBS temporal scope repair', () => {
       resolveTeam: resolve,
     });
 
-    expect(fixture.providerEvents).toHaveLength(12);
     expect(plan.eventCounts.matched_requested_week).toBe(10);
     expect(plan.eventCounts.out_of_requested_week).toBe(2);
     expect(plan.eventCounts.unmatched_both_fbs).toBe(0);
@@ -2066,6 +2093,8 @@ describe('P0 future unmatched both-FBS temporal scope repair', () => {
       'unmatched both-FBS provider event for requested week'
     );
     expect(plan.writeSafe).toBe(true);
+    expect(baselinePlan.eventCounts.matched_requested_week).toBe(10);
+    expect(baselinePlan.writeSafe).toBe(true);
 
     for (const diag of plan.eventDiagnostics) {
       const expected =
@@ -2081,6 +2110,18 @@ describe('P0 future unmatched both-FBS temporal scope repair', () => {
       fixture.requestedWeekGames.map((g) => g.gameId).sort()
     );
 
+    // Candidate preservation: repaired 12-event plan matches baseline (no future event)
+    // for W14 MarketLine candidates / fingerprints / proposed inserts.
+    const fp = (c: CandidateMarketLine) =>
+      `${fingerprintKey(c)}|${c.lineValue}|${c.closingLine}|${c.source}`;
+    expect(plan.candidates.map(fp).sort()).toEqual(
+      baselinePlan.candidates.map(fp).sort()
+    );
+    expect(plan.proposedInsert.map(fp).sort()).toEqual(
+      baselinePlan.proposedInsert.map(fp).sort()
+    );
+    expect(plan.existingIdentical).toBe(baselinePlan.existingIdentical);
+
     // Excluded future event must not contribute MarketLine candidates.
     expect(
       plan.candidates.every((c) =>
@@ -2093,6 +2134,10 @@ describe('P0 future unmatched both-FBS temporal scope repair', () => {
         fixture.requestedWeekGames.some((g) => g.gameId === c.gameId)
       )
     ).toBe(true);
+    const offending = plan.eventDiagnostics.find(
+      (d) => d.eventId === fixture.offendingEventId
+    );
+    expect(offending?.classification).toBe('out_of_requested_week');
 
     // Classification-only replay is append-only planning: existing rows untouched.
     const existingFingerprint = fingerprintKey({
@@ -2363,6 +2408,46 @@ describe('P0 future unmatched both-FBS temporal scope repair', () => {
           home_team: 'Bound Home',
           away_team: 'Bound Away',
           commence_time: 'not-a-date',
+        },
+        week: fixture.week,
+        fbsTeamIds: fbs,
+        requestedWeekGames: fixture.requestedWeekGames,
+        seasonGames: fixture.seasonGames,
+        resolveTeam: resolveExtra,
+      }).classification
+    ).toBe('unmatched_both_fbs');
+
+    // NEW nonblocking branch requires timezone-qualified commence; timezone-free
+    // and invalid-calendar values fail closed even if Date.parse/toDate succeed.
+    expect(
+      parseTimezoneQualifiedProviderCommenceTime('2026-12-22T18:30:00')
+    ).toBeNull();
+    expect(
+      parseTimezoneQualifiedProviderCommenceTime('2026-02-30T18:30:00Z')
+    ).toBeNull();
+    expect(
+      parseTimezoneQualifiedProviderCommenceTime('2026-12-22T18:30:00Z')
+    ).toBeInstanceOf(Date);
+    expect(
+      classifyProviderEvent({
+        event: {
+          home_team: 'Bound Home',
+          away_team: 'Bound Away',
+          commence_time: '2026-12-22T18:30:00',
+        },
+        week: fixture.week,
+        fbsTeamIds: fbs,
+        requestedWeekGames: fixture.requestedWeekGames,
+        seasonGames: fixture.seasonGames,
+        resolveTeam: resolveExtra,
+      }).classification
+    ).toBe('unmatched_both_fbs');
+    expect(
+      classifyProviderEvent({
+        event: {
+          home_team: 'Bound Home',
+          away_team: 'Bound Away',
+          commence_time: '2026-02-30T18:30:00Z',
         },
         week: fixture.week,
         fbsTeamIds: fbs,
