@@ -34,6 +34,23 @@ import {
   verifyScorePostWrite,
 } from '../lib/cfbd-scores-2026';
 import type { TeamLookup, TeamRecord } from '../src/preseason/cfbd-schedule-ingest';
+import {
+  mapAdvancedStatsToManagedFields,
+  naturalKey,
+  planTeamGameStats,
+  type CfbdAdvancedGameStatRow,
+} from '../src/stats/cfbd-team-game-stats-2026';
+import {
+  filterEpaThroughCutoff,
+  filterGamesThroughCutoff,
+  type TransitionEpaRow,
+  type TransitionGameRow,
+} from '../src/preseason/balanced-v1-transition-timing-eval';
+import {
+  buildCoreV1LifecycleEvaluation,
+  type CoreV1LifecycleInput,
+} from '../src/ratings/core-v1-lifecycle';
+import { buildBaseFbsFixture } from '../src/preseason/fbs-membership-init';
 
 const ROOT = path.join(__dirname, '../../..');
 const CONTRACT_PATH = path.join(
@@ -1110,52 +1127,291 @@ describe('incident consumer regressions (grade / TGS / neutral lifecycle)', () =
     }
   });
 
-  it('TGS unordered pair match resolves flipped provider teams onto canonical indiana-ucla', () => {
-    const games = [
-      {
-        id: CANONICAL_ID,
-        homeTeamId: 'ucla',
-        awayTeamId: 'indiana',
-        neutralSite: true,
-      },
-    ];
-    const findPair = (teamId: string, oppId: string) =>
-      games.filter(
-        (g) =>
-          (g.homeTeamId === teamId && g.awayTeamId === oppId) ||
-          (g.homeTeamId === oppId && g.awayTeamId === teamId)
-      );
-    // Provider advanced row may list Indiana vs UCLA after flip; pair match is unordered.
-    expect(findPair('indiana', 'ucla')).toEqual([games[0]]);
-    expect(findPair('ucla', 'indiana')).toEqual([games[0]]);
-    expect(findPair('indiana', 'ucla')[0].id).toBe(CANONICAL_ID);
-  });
-
-  it('neutral-site championship remains lifecycle-eligible via canonical game id + final scores', () => {
-    // Lifecycle consumes TeamGameStat / finals keyed by Game.id; neutralSite must not
-    // drop the preserved championship identity from the week-14 EPA set.
-    const lifecycleEligibleGames = [
+  it('TGS planTeamGameStats unordered pair match lands flipped provider rows on canonical indiana-ucla', () => {
+    const fbs = buildFbsIds('ucla', 'indiana');
+    const dbGames = [
       {
         id: CANONICAL_ID,
         season: 2026,
         week: 14,
-        status: 'final',
-        homeScore: 21,
-        awayScore: 31,
-        neutralSite: true,
         homeTeamId: 'ucla',
         awayTeamId: 'indiana',
+        status: 'final',
       },
-    ].filter(
-      (g) =>
-        g.season === 2026 &&
-        g.week <= 14 &&
-        String(g.status).toLowerCase() === 'final' &&
-        g.homeScore !== null &&
-        g.awayScore !== null
+    ];
+    // Provider advanced rows follow the flipped CFBD orientation (Indiana home /
+    // UCLA away labels) while omitting homeAway — planner must unordered-pair
+    // match onto the preserved canonical Game id.
+    const indianaRow: CfbdAdvancedGameStatRow = {
+      season: 2026,
+      week: 14,
+      team: 'Indiana',
+      opponent: 'UCLA',
+      gameId: EVENT_ID,
+      seasonType: 'regular',
+      offense: {
+        yardsPerPlay: 6.2,
+        successRate: 0.48,
+        ppa: 0.25,
+        secondsPerPlay: 24,
+        yardsPerPass: 8.0,
+        yardsPerRush: 4.5,
+      },
+      defense: {
+        yardsPerPlay: 5.0,
+        successRate: 0.36,
+        ppa: -0.1,
+        yardsPerPass: 6.5,
+        yardsPerRush: 3.8,
+      },
+    };
+    const uclaRow: CfbdAdvancedGameStatRow = {
+      season: 2026,
+      week: 14,
+      team: 'UCLA',
+      opponent: 'Indiana',
+      gameId: EVENT_ID,
+      seasonType: 'regular',
+      offense: {
+        yardsPerPlay: 5.4,
+        successRate: 0.41,
+        ppa: 0.08,
+        secondsPerPlay: 27,
+        yardsPerPass: 7.2,
+        yardsPerRush: 3.9,
+      },
+      defense: {
+        yardsPerPlay: 5.8,
+        successRate: 0.4,
+        ppa: 0.05,
+        yardsPerPass: 7.5,
+        yardsPerRush: 4.1,
+      },
+    };
+    const plan = planTeamGameStats({
+      season: 2026,
+      week: 14,
+      mode: 'PREVIEW',
+      confirmation: '',
+      providerRows: [indianaRow, uclaRow],
+      providerHttpStatus: 200,
+      providerCalls: 1,
+      dbGames,
+      existingStats: [],
+      fbsTeamIds: fbs,
+      teamResolutions: new Map([
+        ['Indiana', resolved('Indiana', 'indiana')],
+        ['UCLA', resolved('UCLA', 'ucla')],
+      ]),
+    });
+    expect(plan.writeSafe).toBe(true);
+    expect(plan.counts.expectedFbsParticipantRows).toBe(2);
+    expect(plan.counts.proposedCreates).toBe(2);
+    expect(plan.counts.missingExpectedKeys).toBe(0);
+    expect(plan.plannedCreates.map((m) => m.gameId).sort()).toEqual([
+      CANONICAL_ID,
+      CANONICAL_ID,
+    ]);
+    expect(plan.plannedCreates.map((m) => m.teamId).sort()).toEqual([
+      'indiana',
+      'ucla',
+    ]);
+    expect(
+      plan.plannedCreates
+        .map((m) => naturalKey(m.gameId, m.teamId))
+        .sort()
+    ).toEqual(
+      [naturalKey(CANONICAL_ID, 'indiana'), naturalKey(CANONICAL_ID, 'ucla')].sort()
     );
-    expect(lifecycleEligibleGames).toHaveLength(1);
-    expect(lifecycleEligibleGames[0].id).toBe(CANONICAL_ID);
-    expect(lifecycleEligibleGames[0].neutralSite).toBe(true);
+    // Mapped managed fields come from the provider row for that team identity.
+    const indianaCreate = plan.plannedCreates.find((m) => m.teamId === 'indiana');
+    const uclaCreate = plan.plannedCreates.find((m) => m.teamId === 'ucla');
+    expect(indianaCreate?.fields.epaOff).toBe(
+      mapAdvancedStatsToManagedFields(indianaRow).epaOff
+    );
+    expect(uclaCreate?.fields.epaOff).toBe(
+      mapAdvancedStatsToManagedFields(uclaRow).epaOff
+    );
+  });
+
+  it('neutral-site championship stays in Core V1 lifecycle EPA-eligible finals through week 14', () => {
+    // TransitionGameRow has no neutralSite field — Core V1 lifecycle eligibility
+    // uses filterGamesThroughCutoff / filterEpaThroughCutoff keyed by Game.id.
+    const championship: TransitionGameRow = {
+      gameId: CANONICAL_ID,
+      week: 14,
+      date: KICKOFF,
+      status: 'final',
+      homeTeamId: 'ucla',
+      awayTeamId: 'indiana',
+      homeScore: 21,
+      awayScore: 31,
+    };
+    const nonFinalNoise: TransitionGameRow = {
+      gameId: '2026-wk14-noise-scheduled',
+      week: 14,
+      date: KICKOFF,
+      status: 'scheduled',
+      homeTeamId: 'ucla',
+      awayTeamId: 'indiana',
+      homeScore: 0,
+      awayScore: 0,
+    };
+    const flippedIdNoise: TransitionGameRow = {
+      gameId: FLIPPED_ID,
+      week: 14,
+      date: KICKOFF,
+      status: 'final',
+      homeTeamId: 'indiana',
+      awayTeamId: 'ucla',
+      homeScore: 31,
+      awayScore: 21,
+    };
+    // Authoritative 2026 FBS set used by Core V1 lifecycle (includes NDSU/Sac State).
+    const fbs = [
+      'north-dakota-state',
+      'sacramento-state',
+      'ucla',
+      'indiana',
+      ...buildBaseFbsFixture(136).filter(
+        (id) =>
+          id !== 'ucla' &&
+          id !== 'indiana' &&
+          id !== 'north-dakota-state' &&
+          id !== 'sacramento-state'
+      ),
+    ].slice(0, EXPECTED_2026_FBS_COUNT);
+    const fbsSet = new Set(fbs.map((id) => id.toLowerCase()));
+
+    const through14 = filterGamesThroughCutoff(
+      [championship, nonFinalNoise, flippedIdNoise],
+      14
+    ).filter(
+      (g) =>
+        fbsSet.has(g.homeTeamId.toLowerCase()) ||
+        fbsSet.has(g.awayTeamId.toLowerCase())
+    );
+    expect(through14.map((g) => g.gameId).sort()).toEqual(
+      [CANONICAL_ID, FLIPPED_ID].sort()
+    );
+    expect(through14.some((g) => g.gameId === CANONICAL_ID)).toBe(true);
+
+    const epaRows: TransitionEpaRow[] = [
+      {
+        gameId: CANONICAL_ID,
+        week: 14,
+        teamId: 'ucla',
+        epaOff: 0.08,
+        epaDef: 0.05,
+      },
+      {
+        gameId: CANONICAL_ID,
+        week: 14,
+        teamId: 'indiana',
+        epaOff: 0.25,
+        epaDef: -0.1,
+      },
+      {
+        gameId: FLIPPED_ID,
+        week: 14,
+        teamId: 'indiana',
+        epaOff: 0.99,
+        epaDef: 0.99,
+      },
+      {
+        gameId: 'future-only',
+        week: 15,
+        teamId: 'ucla',
+        epaOff: 1,
+        epaDef: 1,
+      },
+    ];
+    const epaThrough = filterEpaThroughCutoff(epaRows, through14, 14);
+    expect(epaThrough.every((e) => e.gameId !== 'future-only')).toBe(true);
+    expect(
+      epaThrough
+        .filter((e) => e.gameId === CANONICAL_ID)
+        .map((e) => e.teamId)
+        .sort()
+    ).toEqual(['indiana', 'ucla']);
+
+    // Evaluate lifecycle at completedThroughWeek=1 with the preserved championship
+    // Game.id present among week-1 finals (neutralSite is not a lifecycle input field).
+    const talentRows = fbs.map((teamId, i) => ({
+      teamId,
+      talentComposite: 400 + i * 2,
+    }));
+    const week1Games: TransitionGameRow[] = [];
+    for (let i = 0; i + 1 < fbs.length; i += 2) {
+      const a = fbs[i];
+      const b = fbs[i + 1];
+      const isIncidentPair =
+        (a === 'ucla' && b === 'indiana') || (a === 'indiana' && b === 'ucla');
+      week1Games.push({
+        gameId: isIncidentPair ? CANONICAL_ID : `pad-w1-${a}-${b}`,
+        week: 1,
+        date: '2026-09-01T19:00:00.000Z',
+        status: 'final',
+        homeTeamId: isIncidentPair ? 'ucla' : a,
+        awayTeamId: isIncidentPair ? 'indiana' : b,
+        homeScore: isIncidentPair ? 21 : 24,
+        awayScore: isIncidentPair ? 31 : 17,
+      });
+    }
+    // Guarantee the championship identity is present even if pairing order changes.
+    if (!week1Games.some((g) => g.gameId === CANONICAL_ID)) {
+      week1Games.push({
+        gameId: CANONICAL_ID,
+        week: 1,
+        date: '2026-09-01T19:00:00.000Z',
+        status: 'final',
+        homeTeamId: 'ucla',
+        awayTeamId: 'indiana',
+        homeScore: 21,
+        awayScore: 31,
+      });
+    }
+    const epaForEval: TransitionEpaRow[] = [];
+    for (const g of week1Games) {
+      epaForEval.push({
+        gameId: g.gameId,
+        week: g.week,
+        teamId: g.homeTeamId,
+        epaOff: 0.1,
+        epaDef: -0.05,
+      });
+      epaForEval.push({
+        gameId: g.gameId,
+        week: g.week,
+        teamId: g.awayTeamId,
+        epaOff: 0.05,
+        epaDef: 0.02,
+      });
+    }
+    const input: CoreV1LifecycleInput = {
+      season: 2026,
+      completedThroughWeek: 1,
+      mode: 'PREVIEW',
+      confirmation: '',
+      fbsIds: fbs,
+      talentRows,
+      games: week1Games,
+      epaRows: epaForEval,
+      existingV1FbsRows: 0,
+      existingV1TeamIds: [],
+    };
+    const evalResult = buildCoreV1LifecycleEvaluation(input);
+    expect(evalResult.blockers).toEqual([]);
+    expect(evalResult.ok).toBe(true);
+    const eligibleIds = filterGamesThroughCutoff(week1Games, 1)
+      .filter(
+        (g) =>
+          fbsSet.has(g.homeTeamId.toLowerCase()) &&
+          fbsSet.has(g.awayTeamId.toLowerCase())
+      )
+      .map((g) => g.gameId);
+    expect(eligibleIds).toContain(CANONICAL_ID);
+    expect(eligibleIds).not.toContain(FLIPPED_ID);
+    expect(evalResult.epaEligibleGameCount).toBe(eligibleIds.length);
   });
 });
