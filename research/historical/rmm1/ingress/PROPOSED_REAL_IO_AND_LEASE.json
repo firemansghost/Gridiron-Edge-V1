@@ -6,6 +6,7 @@
   "stage": "fit-free-real-raw-ingress-matrix-qualification-only",
   "input": {
     "artifact": "outputs/predictors-20261106-02/raw-f14.json",
+    "windowsAbsolutePath": "C:\\Users\\Bobby\\GridironEvidence\\rmm1\\raw-f14\\raw-f14.json",
     "absolutePathOperatorSupplied": true,
     "bytes": 19168570,
     "sha256": "8abe972f6213f64474cf4a9eec7562c4a2a0167307fc5ce637f0cc4766910598",
@@ -19,6 +20,12 @@
     "expectedSideRows": 4472,
     "expectedCells": 62608,
     "schema": "v2-raw-f14-context-F14-formAudit-opaque-legacyControls",
+    "contextManifest": {
+      "required": true,
+      "derivedFromRawPredictors": false,
+      "repoPresence": "NOT_PRESENT_IN_CHECKOUT",
+      "recoveryStatus": "BYTES_MISSING_RECOVERY_REQUIRED"
+    },
     "archiveReopen": false,
     "network": false
   },
@@ -32,18 +39,21 @@
     "ADOPTION_RECORD.md": "4167ce0faa5afccfad32cde63a31f3b82e23acca263f03363cd2b2d564dc7a4e"
   },
   "lease": {
-    "formatVersion": "RMM1_FITFREE_LEASE_V1",
+    "formatVersion": "RMM1_FITFREE_LEASE_V1_DURABLE",
     "leaseId": "operator-issued-unique",
     "mode": "REAL_RAW_F14_PROPOSED",
     "expiresAtUtc": "operator-issued-Z",
-    "rawAbsolutePath": "operator-issued-absolute-path",
+    "rawAbsolutePath": "C:\\Users\\Bobby\\GridironEvidence\\rmm1\\raw-f14\\raw-f14.json",
     "expectedBytes": 19168570,
     "expectedSha256": "8abe972f6213f64474cf4a9eec7562c4a2a0167307fc5ce637f0cc4766910598",
     "outputRoot": "exclusive-absent-directory",
+    "durableLeaseDir": "exclusive-absent-lease-directory",
     "maxAuthorizedRawReads": 1,
     "verifyAndConsumeSameBuffer": true,
+    "bindBufferToSession": true,
     "autoRetries": 0,
-    "onUnauthorizedOrFailOrBlock": "STOP_OR_CONSUME_LEASE",
+    "onUnauthorizedOrFailOrBlock": "STOP_AND_PERSIST_LEASE",
+    "restartReplay": "REFUSED",
     "modelFitAllowed": false,
     "historicalTargetReadAllowed": false,
     "sealed2025Read": false,
@@ -56,9 +66,11 @@
     "trainingOnlyStatsAndSupport": true,
     "ledgers": [
       "sourceReadLedger",
+      "contextManifestLedger",
       "populationLedger",
       "supportRouteLedger",
       "matrixDigests",
+      "matrixContract",
       "refusalBlockedLedger",
       "budgetLedger"
     ],
@@ -68,16 +80,17 @@
     "metrics": false
   },
   "localWindowsFeasibility": {
-    "rawCandidateMentioned": "C:\\\\Users\\\\Bobby\\\\Downloads\\\\raw-f14.json (operator retention task; not opened here)",
+    "rawCandidate": "C:\\Users\\Bobby\\GridironEvidence\\rmm1\\raw-f14\\raw-f14.json",
+    "disabledEntry": "scripts/research/rmm1/ingress/windows_real_runner_disabled.py",
     "python": "CPython 3.13.7 isolated -I -S -B required",
-    "junctionRefusal": true,
+    "junctionReparseSymlinkRefusal": true,
     "pathOnceBinding": true,
-    "feasibleWhen": "bytes present, SHA match, exclusive output root, ACCEPT+lease issued"
+    "feasibleWhen": "bytes present, SHA match, context manifest recovered, exclusive output+lease dirs, ACCEPT issued"
   },
   "cloudAgentFeasibility": {
-    "rawBytesPresentOnAgentFsAtProposal": false,
+    "rawBytesPresentOnAgentFs": false,
     "kernelPresent": true,
-    "syntheticQualificationRunnable": true,
-    "realExecutionBlockedUntil": "durable authenticated path + coordinator ACCEPT + fresh lease"
+    "syntheticBoundaryQualificationRunnable": true,
+    "realExecutionBlockedUntil": "durable path + context manifest + coordinator ACCEPT + fresh lease"
   }
 }

@@ -1,35 +1,24 @@
-# Fit-free ingress implementation boundary
+# Fit-free ingress implementation boundary (A–G)
 
-Base: `71b619fe6622b9eb794f9ce6d3e3f892a63ee89f`. Design accept: store docs `RMM1_FITFREE_INGRESS_PROPOSAL_20261207.md`.
+Base after #308: `bb41510…` (prior tip `45f19f9` void). Design ACCEPT proposal unchanged. CONDITIONAL ACCEPT follow-up for #309 closes A–G; **STOP before merge**; **STOP before real raw**.
 
-## Implemented now
+## Implemented now (synthetic boundary qualification)
 
-Authenticated synthetic qualification only:
+A. Fail-closed real-mode refusal at `bind_path_once` / `bind_memory_bytes` / `parse_json_array` entry points; exact synthetic fixture identity `SYNFIX-FITFREE-INTEGRATION-V1` / `fictional-fitfree-ingress-v1`; tests call real entry paths.  
+B. Durable atomic exclusive one-shot lease directory (`O_EXCL`); failed/blocked persists STOPPED; buffer bound to session; restart/replay refused.  
+C. Closed runner: no FD/basename allowlist; absolute canonical opens only; symlink/junction/reparse refusal; prohibited ops → FAIL.  
+D. Canonical context from authenticated context manifest (not raw predictor parse); real context recovery plan when bytes missing.  
+E. Matrix artifact contract: every row width 141/101/11; seven folds; no targets/coeffs/preds/HFA numerics.  
+F. Disabled Windows real-runner proposal for `C:\Users\Bobby\GridironEvidence\rmm1\raw-f14\raw-f14.json` — inventory only, no invocation.  
+G. Fresh synthetic CI on new head; updated publication manifest; layers distinguished: synthetic qual ≠ publication ≠ real execution.
 
-1. Lease validation with single authorized raw-read attempt.
-2. Verify+consume same authenticated byte buffer (memory or path-once).
-3. Exact identity / population / schema / order validation via unchanged `fold_kernel.ingest`.
-4. Immutable in-memory projection + `prepare_experiment` (predictor-only).
-5. Exclusive fresh output root; closed runner boundaries.
-6. Complete ledgers; synthetic positive + refusal tests.
+## Not authorized
 
-## Not implemented / not authorized
-
-- Real raw-f14 open of `8abe972f…` / 19168570 bytes.
-- Target reads, estimator fits, threshold search, promotion.
-- Sealed 2025 / Final Holdout clearing.
-- Archive ZIP reopen / provider / DB / network.
-- Fabricated HFA fallback numerics (status `HFA_FALLBACK_UNSEEN_STATE` only).
-- Amendment of freeze members `850a7371…` / `4167ce0f…`.
-
-## Lease refine (operative)
-
-| Rule | Behavior |
-|---|---|
-| Bound | `maxAuthorizedRawReads=1` |
-| Buffer | Hash and parse the same in-memory bytes; path API reads once, never reopens |
-| Fail/block | Lease → `STOPPED` (or `CONSUMED` after successful single use) |
-| Retries | None; new lease required |
+- Real raw-f14 open/parse of `8abe972f…`
+- Merge of #309 without separate publication gate
+- Targets / fits / 2025
+- Fabricated HFA numerics
+- Freeze member amendment
 
 ## Scientific pins (unchanged)
 

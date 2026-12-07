@@ -1,0 +1,33 @@
+{
+  "status": "DISABLED_WINDOWS_REAL_RUNNER_PROPOSAL_ONLY",
+  "executionAuthorizedNow": false,
+  "disabledEntry": "scripts/research/rmm1/ingress/windows_real_runner_disabled.py",
+  "rawAbsolutePath": "C:\\Users\\Bobby\\GridironEvidence\\rmm1\\raw-f14\\raw-f14.json",
+  "expectedBytes": 19168570,
+  "expectedSha256": "8abe972f6213f64474cf4a9eec7562c4a2a0167307fc5ce637f0cc4766910598",
+  "python": {
+    "implementation": "CPython",
+    "version": "3.13.7",
+    "flags": ["-I", "-S", "-B"],
+    "optimize": 0
+  },
+  "outputRootRequirements": [
+    "Absolute path under operator evidence root",
+    "Must not exist before run",
+    "No symlink/junction/reparse on path or parents",
+    "Exclusive create"
+  ],
+  "prerequisites": [
+    "Byte-verify raw-f14 at Windows path (size+SHA)",
+    "Recover/pin accepted context manifest (IDs/order/counts); status BYTES_MISSING_RECOVERY_REQUIRED until located",
+    "Separate coordinator execution ACCEPT",
+    "Fresh durable exclusive lease directory",
+    "Unchanged fold kernel pin b5ffa929…"
+  ],
+  "forbiddenNow": [
+    "Any real open/parse of raw-f14",
+    "Target reads",
+    "Estimator fits",
+    "2025 reads"
+  ]
+}

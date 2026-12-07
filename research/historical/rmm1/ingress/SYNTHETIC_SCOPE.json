@@ -1,7 +1,8 @@
 {
-  "status": "SYNTHETIC_FIT_FREE_INGRESS_QUALIFICATION_ONLY",
+  "status": "SYNTHETIC_FIT_FREE_INGRESS_BOUNDARY_QUALIFICATION",
   "realRawProcessingAllowed": false,
   "separateCoordinatorAcceptRequiredForReal": true,
+  "publicationMergeAuthorized": false,
   "targetsAllowed": false,
   "estimatorFitsAllowed": false,
   "sealed2025Read": false,
@@ -20,5 +21,10 @@
     "B2": 11
   },
   "predictionCoverage": "NOT_RUN",
-  "hfaFallbackNumericFabricationAllowed": false
+  "hfaFallbackNumericFabricationAllowed": false,
+  "authorizationLayers": {
+    "syntheticBoundaryQualification": "this package / CI",
+    "publicationMerge": "separate",
+    "realExecution": "separate coordinator ACCEPT + context manifest + durable lease"
+  }
 }
