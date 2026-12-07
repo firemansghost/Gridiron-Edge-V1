@@ -1,8 +1,8 @@
 # Proposal — Exact binary float8 verify for shadow exact-JSON persistence
 
-**Status:** Proposal only — awaiting independent review ACCEPT before any implementation.  
+**Status:** Proposal ACCEPTed with audit docs (#293). Isolated implementation on draft PR #295, requalified against main `0fa44f26…` — **STOP before merge pending separate ACCEPT.**  
 **Parent audit:** `execution-20261130-catchup/SHADOW_FLOAT8_VERIFY_GATE_AUDIT.md`  
-**Does not authorize:** tolerance widen, cohort recapture, or immediate code change.
+**Does not authorize:** tolerance widen, cohort recapture, or merge/production cutover.
 
 ## Intent
 
