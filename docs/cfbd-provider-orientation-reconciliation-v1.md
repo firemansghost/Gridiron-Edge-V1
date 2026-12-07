@@ -46,6 +46,14 @@ Before ID-set compare, approved provider events rewrite the normalized row to th
 
 Canonical `Game.homeScore` / `Game.awayScore` are filled by **team-identity mapping** from provider points (incident: UCLA home **21** / Indiana away **31**). Provider `homePoints`/`awayPoints` are retained as raw audit fields. Applied remap refuses double-transpose (copying flipped provider slots into canonical home/away). PREVIEW planning, transactional COMMIT, and post-write verification all re-check orientation identity so a failed mapping cannot fall through to ordinary ingestion.
 
+## CI enforcement (outside frozen 615/627)
+
+The suite `apps/jobs/__tests__/cfbd-provider-orientation-reconciliation-v1.test.ts` is **not** part of the frozen ML-CAL-1 integrated-regression inventory (615/627 digests unchanged).
+
+Mandatory PR check: `.github/workflows/test-cfbd-provider-orientation-reconciliation-v1.yml`  
+Job: `cfbd-provider-orientation-reconciliation-v1`  
+Runs on `pull_request` to `main` when orientation contract/lib/consumers/tests/workflow paths change (and via `workflow_dispatch`).
+
 ## Consumers
 
 Team-game stats already match provider rows by unordered team pair against canonical Games. Official card / shadow / CLV remain keyed to the canonical Game id; UCLA HOME bets settle on original prices/lines.
