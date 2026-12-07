@@ -3,7 +3,7 @@
 **Status:** Incident-authorized contract (`productionAuthorization=incident_only`)  
 **Capability:** `cfbd_provider_orientation_reconciliation_v1`  
 **Contract:** `research/cfbd/CFBD_PROVIDER_ORIENTATION_RECONCILIATION_V1.json`  
-**Initial incident:** W14 2026 Big Ten Championship Indiana–UCLA home/away flip (Bobby OPTION 2 ACCEPT 2026-12-07)
+**Initial incident:** W14 2026 Big Ten Championship Indiana–UCLA home/away flip (Bobby OPTION 2 ACCEPT 2026-12-07; CONDITIONAL ACCEPT gap-close same day)
 
 ## Purpose
 
@@ -16,17 +16,35 @@ When CFBD flips home/away on a **neutral-site** event after prospective assets w
 - No SQL migration of bets/cohorts/closings/markets
 - No silent expansion beyond listed incident entries
 
-## Match fields (all required)
+## Match fields (all required; fail closed)
 
-Season, week, `providerEventId`, kickoff UTC, unordered team-id pair, optional venue needle.
+Every field must be present and consistent before remap applies:
+
+| Field | Rule |
+| --- | --- |
+| `provider` | Must be `cfbd` |
+| `season` / `week` | Exact match on request + `providerGame` |
+| `seasonType` | Exact (`regular` for the initial incident) |
+| `providerEventId` | Exact CFBD event id |
+| `kickoffUtc` | TZ-qualified ISO; provider kickoff parsed via `parseKickoffExplicit` |
+| `venue` | Exact venue identity (not substring) |
+| `neutralSite` | Exact boolean (incident requires `true`) |
+| Orientation | Provider home/away must equal either `originalProviderOrientation` or `observedFlippedProviderOrientation` |
+| Team pair | Exact canonical pair `{indiana,ucla}` for the initial entry |
+
+Partial evidence that touches a contract entry (same event id **or** same season/week/team-set) **blocks**. Ordinary flipped ingestion is never used as a fall-through.
+
+## Contract validation
+
+Entries must include provider/seasonType/venue/neutralSite/TZ kickoff; snapshots must be present and consistent; duplicate entry ids, providerEventIds, and canonicalGameIds are rejected.
 
 ## Schedule behavior
 
-Before ID-set compare, approved provider events rewrite the normalized row to the canonical Game id + canonical home/away. Raw provider home/away **names** remain on the normalized row for audit. Existing DB home/away are never updated by this path.
+Before ID-set compare, approved provider events rewrite the normalized row to the canonical Game id + canonical home/away. Existing canonical `Game` rows are validated for kickoff, venue, and neutralSite against the entry. Raw provider home/away **names** remain on the normalized row for audit. Existing DB home/away are never updated by this path.
 
 ## Scores behavior
 
-Canonical `Game.homeScore` / `Game.awayScore` are filled by **team-identity mapping** from provider points. Provider `homePoints`/`awayPoints` are retained as raw audit fields and are never copied into DB fields when orientation differs.
+Canonical `Game.homeScore` / `Game.awayScore` are filled by **team-identity mapping** from provider points (incident: UCLA home **21** / Indiana away **31**). Provider `homePoints`/`awayPoints` are retained as raw audit fields. Applied remap refuses double-transpose (copying flipped provider slots into canonical home/away). PREVIEW planning, transactional COMMIT, and post-write verification all re-check orientation identity so a failed mapping cannot fall through to ordinary ingestion.
 
 ## Consumers
 

@@ -458,52 +458,54 @@ export async function normalizeProviderScoreGames(options: {
       }
     }
 
+    const providerHomePoints =
+      completed && isFiniteNonNegInt(rawHomePoints) ? rawHomePoints : null;
+    const providerAwayPoints =
+      completed && isFiniteNonNegInt(rawAwayPoints) ? rawAwayPoints : null;
+
     let gameId = providerBuiltGameId;
     let homeTeamId = homeRes.resolvedId;
     let awayTeamId = awayRes.resolvedId;
-    let homePoints =
-      completed && isFiniteNonNegInt(rawHomePoints) ? rawHomePoints : null;
-    let awayPoints =
-      completed && isFiniteNonNegInt(rawAwayPoints) ? rawAwayPoints : null;
+    let homePoints = providerHomePoints;
+    let awayPoints = providerAwayPoints;
     let orientation: OrientationApplyDiagnostic | undefined;
 
-    try {
-      const projected = projectScoreOrientation({
-        contract: orientationContract,
-        season: options.season,
-        week: options.week,
-        providerGame: g,
-        providerHomeTeamId: homeRes.resolvedId,
-        providerAwayTeamId: awayRes.resolvedId,
-        providerHomePoints:
-          completed && isFiniteNonNegInt(rawHomePoints) ? rawHomePoints : null,
-        providerAwayPoints:
-          completed && isFiniteNonNegInt(rawAwayPoints) ? rawAwayPoints : null,
-      });
-      if (projected) {
-        orientation = projected.diagnostic;
-        orientationDiagnostics.push(projected.diagnostic);
-        gameId = projected.gameId;
-        homeTeamId = projected.homeTeamId;
-        awayTeamId = projected.awayTeamId;
-        // Canonical DB fields come from team-identity mapping — never a direct
-        // copy of provider homePoints/awayPoints when orientation differs.
-        homePoints = projected.homePoints;
-        awayPoints = projected.awayPoints;
-        if (
-          completed &&
-          (!isFiniteNonNegInt(homePoints) || !isFiniteNonNegInt(awayPoints))
-        ) {
-          blockers.push(
-            `orientation mapping ${projected.diagnostic.mappingId} produced invalid canonical scores for ${gameId}`
-          );
-          homePoints = null;
-          awayPoints = null;
-        }
-      }
-    } catch (err) {
-      blockers.push(err instanceof Error ? err.message : String(err));
+    const projected = projectScoreOrientation({
+      contract: orientationContract,
+      season: options.season,
+      week: options.week,
+      providerGame: g,
+      providerHomeTeamId: homeRes.resolvedId,
+      providerAwayTeamId: awayRes.resolvedId,
+      providerHomePoints,
+      providerAwayPoints,
+    });
+
+    if (projected.kind === 'blocked') {
+      // Fail closed: never fall through to ordinary flipped ingestion.
+      blockers.push(...projected.reasons);
       continue;
+    }
+
+    if (projected.kind === 'projected') {
+      orientation = projected.projection.diagnostic;
+      orientationDiagnostics.push(projected.projection.diagnostic);
+      gameId = projected.projection.gameId;
+      homeTeamId = projected.projection.homeTeamId;
+      awayTeamId = projected.projection.awayTeamId;
+      // Canonical DB fields come from team-identity mapping — never a direct
+      // copy of provider homePoints/awayPoints when orientation differs.
+      homePoints = projected.projection.homePoints;
+      awayPoints = projected.projection.awayPoints;
+      if (
+        completed &&
+        (!isFiniteNonNegInt(homePoints) || !isFiniteNonNegInt(awayPoints))
+      ) {
+        blockers.push(
+          `orientation mapping ${projected.projection.diagnostic.mappingId} produced invalid canonical scores for ${gameId}`
+        );
+        continue;
+      }
     }
 
     if (seenIds.has(gameId)) {
@@ -526,10 +528,8 @@ export async function normalizeProviderScoreGames(options: {
       awayPoints,
       rawProviderHomeTeamId: homeRes.resolvedId,
       rawProviderAwayTeamId: awayRes.resolvedId,
-      rawProviderHomePoints:
-        completed && isFiniteNonNegInt(rawHomePoints) ? rawHomePoints : null,
-      rawProviderAwayPoints:
-        completed && isFiniteNonNegInt(rawAwayPoints) ? rawAwayPoints : null,
+      rawProviderHomePoints: providerHomePoints,
+      rawProviderAwayPoints: providerAwayPoints,
       orientationReconciliation: orientation,
     });
   }
@@ -655,6 +655,56 @@ export function planScoreUpdates(options: {
       );
       games.push(row);
       continue;
+    }
+
+    const orient = n.orientationReconciliation;
+    if (orient) {
+      if (n.gameId !== orient.canonicalGameId) {
+        row.action = 'identity_mismatch';
+        blockers.push(
+          `orientation mapping ${orient.mappingId} gameId ${n.gameId} != canonical ${orient.canonicalGameId}`
+        );
+        games.push(row);
+        continue;
+      }
+      if (
+        n.homeTeamId !== orient.canonicalHomeTeamId ||
+        n.awayTeamId !== orient.canonicalAwayTeamId ||
+        db.homeTeamId !== orient.canonicalHomeTeamId ||
+        db.awayTeamId !== orient.canonicalAwayTeamId
+      ) {
+        row.action = 'identity_mismatch';
+        blockers.push(
+          `orientation mapping ${orient.mappingId} identity drift on ${n.gameId}`
+        );
+        games.push(row);
+        continue;
+      }
+      if (orient.applied && n.gameId === orient.providerBuiltGameId) {
+        row.action = 'identity_mismatch';
+        blockers.push(
+          `orientation mapping ${orient.mappingId} refused to mutate flipped provider id ${orient.providerBuiltGameId}`
+        );
+        games.push(row);
+        continue;
+      }
+      if (
+        orient.applied &&
+        n.completed &&
+        isFiniteNonNegInt(n.homePoints) &&
+        isFiniteNonNegInt(n.awayPoints) &&
+        isFiniteNonNegInt(n.rawProviderHomePoints) &&
+        isFiniteNonNegInt(n.rawProviderAwayPoints) &&
+        n.homePoints === n.rawProviderHomePoints &&
+        n.awayPoints === n.rawProviderAwayPoints
+      ) {
+        row.action = 'identity_mismatch';
+        blockers.push(
+          `orientation mapping ${orient.mappingId} refused double-transpose score copy on ${n.gameId}`
+        );
+        games.push(row);
+        continue;
+      }
     }
 
     const status = String(db.status || '').toLowerCase();
@@ -975,6 +1025,35 @@ export async function executeAtomicScoreCommitWithNormalized(options: {
   }
 
   for (const m of rePlan.plannedMutations) {
+    const n = options.normalized.find((row) => row.gameId === m.gameId);
+    const orient = n?.orientationReconciliation;
+    if (orient?.applied && m.gameId === orient.providerBuiltGameId) {
+      throw new Error(
+        `transaction aborted: orientation mapping ${orient.mappingId} refused mutate of flipped provider id ${orient.providerBuiltGameId}`
+      );
+    }
+    if (
+      orient &&
+      (m.homeScore !== (n?.homePoints ?? null) ||
+        m.awayScore !== (n?.awayPoints ?? null) ||
+        m.gameId !== orient.canonicalGameId)
+    ) {
+      throw new Error(
+        `transaction aborted: orientation mapping ${orient.mappingId} mutation identity mismatch on ${m.gameId}`
+      );
+    }
+    if (
+      orient?.applied &&
+      n &&
+      isFiniteNonNegInt(n.rawProviderHomePoints) &&
+      isFiniteNonNegInt(n.rawProviderAwayPoints) &&
+      m.homeScore === n.rawProviderHomePoints &&
+      m.awayScore === n.rawProviderAwayPoints
+    ) {
+      throw new Error(
+        `transaction aborted: orientation mapping ${orient.mappingId} refused double-transpose score write on ${m.gameId}`
+      );
+    }
     await options.updateGameScores(m);
   }
   return {
@@ -1075,6 +1154,29 @@ export function verifyScorePostWrite(options: {
       reasons.push(
         `score mismatch ${n.gameId}: db=${after.homeScore}-${after.awayScore} provider=${n.homePoints}-${n.awayPoints}`
       );
+    }
+    const orient = n.orientationReconciliation;
+    if (orient) {
+      if (
+        after.homeTeamId !== orient.canonicalHomeTeamId ||
+        after.awayTeamId !== orient.canonicalAwayTeamId ||
+        n.gameId !== orient.canonicalGameId
+      ) {
+        reasons.push(
+          `orientation post-write identity failure ${n.gameId}: expected ${orient.canonicalAwayTeamId}@${orient.canonicalHomeTeamId}`
+        );
+      }
+      if (
+        orient.applied &&
+        isFiniteNonNegInt(n.rawProviderHomePoints) &&
+        isFiniteNonNegInt(n.rawProviderAwayPoints) &&
+        Number(after.homeScore) === n.rawProviderHomePoints &&
+        Number(after.awayScore) === n.rawProviderAwayPoints
+      ) {
+        reasons.push(
+          `orientation post-write double-transpose detected on ${n.gameId}: wrote raw provider slots ${n.rawProviderHomePoints}-${n.rawProviderAwayPoints}`
+        );
+      }
     }
   }
 

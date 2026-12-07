@@ -9,6 +9,7 @@
     "acceptedBy": "Bobby",
     "acceptedOption": 2,
     "acceptedAtAmericaChicago": "2026-12-07",
+    "conditionalAcceptAtAmericaChicago": "2026-12-07",
     "canonicalGameId": "2026-wk14-indiana-ucla",
     "canonicalAwayTeamId": "indiana",
     "canonicalHomeTeamId": "ucla",
@@ -20,14 +21,17 @@
   "entries": [
     {
       "id": "w14-2026-b1g-indiana-ucla-401869534",
+      "provider": "cfbd",
       "season": 2026,
       "week": 14,
+      "seasonType": "regular",
       "providerEventId": 401869534,
       "canonicalGameId": "2026-wk14-indiana-ucla",
       "canonicalAwayTeamId": "indiana",
       "canonicalHomeTeamId": "ucla",
       "kickoffUtc": "2026-12-06T01:00:00.000Z",
-      "venueNeedle": "Lucas Oil",
+      "venue": "Lucas Oil Stadium",
+      "neutralSite": true,
       "originalProviderOrientation": {
         "homeTeamId": "ucla",
         "awayTeamId": "indiana",
@@ -42,9 +46,9 @@
         "providerAwayPoints": 21,
         "canonicalHomeScore": 21,
         "canonicalAwayScore": 31,
-        "evidenceNote": "Post-final CFBD flipped home/away on same event id; scores map by team identity"
+        "evidenceNote": "Post-final CFBD flipped home/away on same event id; scores map by team identity to UCLA home 21 / Indiana away 31"
       },
-      "notes": "Preserve prospective card/cohort/closing/MarketLine identity on 2026-wk14-indiana-ucla. UCLA official HOME bets settle on original prices/lines."
+      "notes": "Preserve prospective card/cohort/closing/MarketLine identity on 2026-wk14-indiana-ucla. UCLA official HOME bets settle on original prices/lines. Match requires neutralSite, seasonType=regular, exact venue, TZ-qualified kickoff, and exact flipped or original orientation."
     }
   ]
 }

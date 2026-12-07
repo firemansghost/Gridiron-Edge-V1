@@ -1,28 +1,32 @@
 /**
- * CFBD provider orientation reconciliation v1 — incident-authorized only.
+ * CFBD provider orientation reconciliation (incident-only, v1).
  *
- * Maps an approved provider event that flipped home/away onto a preserved
- * canonical Game id/orientation. Not a broad unordered-pair fallback.
- * Fail closed unless every match field hits an explicit contract entry.
+ * When CFBD flips home/away on an already-committed canonical Game while keeping
+ * the same provider event id, authorized contract entries may rewrite schedule /
+ * score identity onto the preserved canonical away-home gameId and map scores by
+ * team identity.
+ *
+ * Fail-closed: partial/inconsistent evidence that touches a contract entry MUST
+ * block (never fall through to ordinary flipped ingestion).
  */
 
 import * as fs from 'fs';
 import * as path from 'path';
-import { buildGameId } from '../src/preseason/cfbd-schedule-ingest';
-import type {
-  CfbdProviderGame,
-  NormalizedScheduleGame,
-  TeamResolutionResult,
+import {
+  buildGameId,
+  parseKickoffExplicit,
+  type NormalizedScheduleGame as IngestNormalizedScheduleGame,
+  type TeamResolutionResult as IngestTeamResolutionResult,
+  type CfbdProviderGame as IngestCfbdProviderGame,
 } from '../src/preseason/cfbd-schedule-ingest';
 
 export const ORIENTATION_RECONCILIATION_CAPABILITY =
   'cfbd_provider_orientation_reconciliation_v1' as const;
+
 export const ORIENTATION_RECONCILIATION_CONTRACT_RELATIVE_PATH =
-  'research/cfbd/CFBD_PROVIDER_ORIENTATION_RECONCILIATION_V1.json' as const;
+  'research/cfbd/CFBD_PROVIDER_ORIENTATION_RECONCILIATION_V1.json';
 
-export type OrientationProductionAuthorization = 'incident_only';
-
-export interface OrientationProviderSnapshot {
+export type OrientationSnapshot = {
   homeTeamId: string;
   awayTeamId: string;
   evidenceRunId?: number;
@@ -31,34 +35,59 @@ export interface OrientationProviderSnapshot {
   canonicalHomeScore?: number | null;
   canonicalAwayScore?: number | null;
   evidenceNote?: string;
-}
+};
 
-export interface OrientationReconciliationEntry {
+export type OrientationReconciliationEntry = {
   id: string;
+  provider: 'cfbd';
   season: number;
   week: number;
+  seasonType: string;
   providerEventId: number;
   canonicalGameId: string;
   canonicalAwayTeamId: string;
   canonicalHomeTeamId: string;
   kickoffUtc: string;
-  venueNeedle?: string;
-  originalProviderOrientation?: OrientationProviderSnapshot;
-  observedFlippedProviderOrientation?: OrientationProviderSnapshot;
+  venue: string;
+  neutralSite: boolean;
+  originalProviderOrientation: OrientationSnapshot;
+  observedFlippedProviderOrientation: OrientationSnapshot;
   notes?: string;
-}
+};
 
-export interface OrientationReconciliationContract {
-  capability: string;
-  version: number;
+export type OrientationReconciliationContract = {
+  capability: typeof ORIENTATION_RECONCILIATION_CAPABILITY;
+  version: 1;
   authority: string;
-  productionAuthorization: OrientationProductionAuthorization;
+  productionAuthorization: 'incident_only';
   description?: string;
   incidentAuthorization?: Record<string, unknown>;
   entries: OrientationReconciliationEntry[];
-}
+};
 
-export interface OrientationApplyDiagnostic {
+export type CfbdProviderGame = IngestCfbdProviderGame & {
+  season_type?: string | null;
+  start_date?: string | null;
+  neutral_site?: boolean | null;
+};
+
+export type TeamResolutionResult = IngestTeamResolutionResult;
+
+export type NormalizedScheduleGame = IngestNormalizedScheduleGame;
+
+export type ExistingCanonicalGameRow = {
+  id: string;
+  homeTeamId: string;
+  awayTeamId: string;
+  season: number;
+  week: number;
+  date: Date | string;
+  venue: string | null;
+  city?: string | null;
+  neutralSite: boolean | null;
+};
+
+export type OrientationApplyDiagnostic = {
   mappingId: string;
   providerEventId: number;
   providerBuiltGameId: string;
@@ -73,15 +102,20 @@ export interface OrientationApplyDiagnostic {
   canonicalAwayPoints: number | null;
   applied: boolean;
   reason: string;
-}
+};
 
-export interface ScheduleOrientationReconcileResult {
-  normalized: NormalizedScheduleGame[];
+export type ScheduleOrientationReconcileResult<
+  T extends Pick<
+    NormalizedScheduleGame,
+    'id' | 'homeTeamId' | 'awayTeamId'
+  > = NormalizedScheduleGame,
+> = {
+  normalized: T[];
   diagnostics: OrientationApplyDiagnostic[];
   blockers: string[];
-}
+};
 
-export interface ScoreOrientationProjection {
+export type ScoreOrientationProjection = {
   gameId: string;
   homeTeamId: string;
   awayTeamId: string;
@@ -92,25 +126,56 @@ export interface ScoreOrientationProjection {
   rawProviderHomePoints: number | null;
   rawProviderAwayPoints: number | null;
   diagnostic: OrientationApplyDiagnostic;
-}
+};
+
+export type OrientationClassifyResult =
+  | { kind: 'none' }
+  | {
+      kind: 'apply' | 'already_canonical';
+      entry: OrientationReconciliationEntry;
+      reasons: string[];
+    }
+  | {
+      kind: 'blocked';
+      entry: OrientationReconciliationEntry | null;
+      reasons: string[];
+    };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
 function asString(value: unknown): string | null {
-  return typeof value === 'string' && value.trim() ? value : null;
+  if (typeof value !== 'string') return null;
+  const t = value.trim();
+  return t.length ? t : null;
 }
 
 function asInt(value: unknown): number | null {
-  return typeof value === 'number' && Number.isInteger(value) ? value : null;
+  if (typeof value === 'number' && Number.isInteger(value)) return value;
+  if (typeof value === 'string' && /^-?\d+$/.test(value.trim())) {
+    return Number(value.trim());
+  }
+  return null;
 }
 
-function parseSnapshot(raw: unknown): OrientationProviderSnapshot | undefined {
-  if (!isRecord(raw)) return undefined;
+function asBool(value: unknown): boolean | null {
+  if (typeof value === 'boolean') return value;
+  return null;
+}
+
+function parseSnapshot(raw: unknown): OrientationSnapshot {
+  if (!isRecord(raw)) {
+    throw new Error('orientation snapshot must be an object');
+  }
   const homeTeamId = asString(raw.homeTeamId);
   const awayTeamId = asString(raw.awayTeamId);
-  if (!homeTeamId || !awayTeamId) return undefined;
+  if (!homeTeamId || !awayTeamId) {
+    throw new Error('orientation snapshot requires homeTeamId and awayTeamId');
+  }
+  if (homeTeamId === awayTeamId) {
+    throw new Error('orientation snapshot home/away team ids must differ');
+  }
   return {
     homeTeamId,
     awayTeamId,
@@ -125,6 +190,42 @@ function parseSnapshot(raw: unknown): OrientationProviderSnapshot | undefined {
       typeof raw.canonicalAwayScore === 'number' ? raw.canonicalAwayScore : null,
     evidenceNote: asString(raw.evidenceNote) ?? undefined,
   };
+}
+
+function teamSetKey(a: string, b: string): string {
+  return [a, b].sort().join('|');
+}
+
+function providerSeasonType(game: CfbdProviderGame): string | null {
+  const raw = game.seasonType ?? game.season_type ?? null;
+  if (raw == null || typeof raw !== 'string') return null;
+  const t = raw.trim().toLowerCase();
+  return t.length ? t : null;
+}
+
+function providerNeutralSite(game: CfbdProviderGame): boolean | null {
+  if (typeof game.neutralSite === 'boolean') return game.neutralSite;
+  if (typeof game.neutral_site === 'boolean') return game.neutral_site;
+  return null;
+}
+
+function providerEventId(game: CfbdProviderGame): number | null {
+  const id = game.id;
+  if (id === null || id === undefined || !Number.isInteger(id)) return null;
+  return id;
+}
+
+function finiteScore(value: unknown): number | null {
+  if (value === null || value === undefined) return null;
+  const n = Number(value);
+  if (!Number.isInteger(n) || n < 0) return null;
+  return n;
+}
+
+function utcIsoFromDate(value: Date | string): string | null {
+  const d = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(d.getTime())) return null;
+  return d.toISOString();
 }
 
 export function parseOrientationReconciliationContract(
@@ -151,6 +252,7 @@ export function parseOrientationReconciliationContract(
   const entries: OrientationReconciliationEntry[] = [];
   const seenIds = new Set<string>();
   const seenEvents = new Set<string>();
+  const seenCanonical = new Set<string>();
 
   for (const item of raw.entries) {
     if (!isRecord(item)) {
@@ -158,30 +260,97 @@ export function parseOrientationReconciliationContract(
       continue;
     }
     const id = asString(item.id);
+    const provider = asString(item.provider);
     const season = asInt(item.season);
     const week = asInt(item.week);
+    const seasonType = asString(item.seasonType)?.toLowerCase() ?? null;
     const providerEventId = asInt(item.providerEventId);
     const canonicalGameId = asString(item.canonicalGameId);
     const canonicalAwayTeamId = asString(item.canonicalAwayTeamId);
     const canonicalHomeTeamId = asString(item.canonicalHomeTeamId);
-    const kickoffUtc = asString(item.kickoffUtc);
+    const kickoffUtcRaw = asString(item.kickoffUtc);
+    const venue = asString(item.venue);
+    const neutralSite = asBool(item.neutralSite);
+
     if (
       !id ||
+      provider !== 'cfbd' ||
       season === null ||
       week === null ||
+      !seasonType ||
       providerEventId === null ||
       !canonicalGameId ||
       !canonicalAwayTeamId ||
       !canonicalHomeTeamId ||
-      !kickoffUtc
+      !kickoffUtcRaw ||
+      !venue ||
+      neutralSite === null
     ) {
-      reasons.push(`entry missing required fields (${String(id ?? 'unknown')})`);
+      reasons.push(
+        `entry missing required fields (id/provider/season/week/seasonType/providerEventId/canonical*/kickoffUtc/venue/neutralSite) (${String(id ?? 'unknown')})`
+      );
       continue;
     }
+
+    const kickoffParsed = parseKickoffExplicit(kickoffUtcRaw);
+    if (kickoffParsed.ok === false) {
+      reasons.push(
+        `entry ${id} kickoffUtc rejected: ${kickoffParsed.reason} (raw=${kickoffParsed.raw})`
+      );
+      continue;
+    }
+    if (kickoffParsed.utcIso !== kickoffUtcRaw) {
+      reasons.push(
+        `entry ${id} kickoffUtc must be canonical UTC ISO with explicit zone; got ${kickoffUtcRaw} normalized ${kickoffParsed.utcIso}`
+      );
+      continue;
+    }
+
     if (canonicalAwayTeamId === canonicalHomeTeamId) {
       reasons.push(`entry ${id} has identical home/away team ids`);
       continue;
     }
+
+    let original: OrientationSnapshot;
+    let flipped: OrientationSnapshot;
+    try {
+      original = parseSnapshot(item.originalProviderOrientation);
+      flipped = parseSnapshot(item.observedFlippedProviderOrientation);
+    } catch (err) {
+      reasons.push(
+        `entry ${id} snapshot invalid: ${err instanceof Error ? err.message : String(err)}`
+      );
+      continue;
+    }
+
+    if (
+      original.homeTeamId !== canonicalHomeTeamId ||
+      original.awayTeamId !== canonicalAwayTeamId
+    ) {
+      reasons.push(
+        `entry ${id} originalProviderOrientation must equal canonical home/away`
+      );
+      continue;
+    }
+    if (
+      teamSetKey(flipped.homeTeamId, flipped.awayTeamId) !==
+      teamSetKey(canonicalHomeTeamId, canonicalAwayTeamId)
+    ) {
+      reasons.push(
+        `entry ${id} observedFlippedProviderOrientation team set must equal canonical pair`
+      );
+      continue;
+    }
+    if (
+      flipped.homeTeamId === original.homeTeamId &&
+      flipped.awayTeamId === original.awayTeamId
+    ) {
+      reasons.push(
+        `entry ${id} observedFlippedProviderOrientation must differ from original`
+      );
+      continue;
+    }
+
     const expectedId = buildGameId(
       season,
       week,
@@ -203,22 +372,28 @@ export function parseOrientationReconciliationContract(
       reasons.push(`duplicate providerEventId mapping ${eventKey}`);
       continue;
     }
+    if (seenCanonical.has(canonicalGameId)) {
+      reasons.push(`duplicate canonicalGameId mapping ${canonicalGameId}`);
+      continue;
+    }
     seenIds.add(id);
     seenEvents.add(eventKey);
+    seenCanonical.add(canonicalGameId);
     entries.push({
       id,
+      provider: 'cfbd',
       season,
       week,
+      seasonType,
       providerEventId,
       canonicalGameId,
       canonicalAwayTeamId,
       canonicalHomeTeamId,
-      kickoffUtc,
-      venueNeedle: asString(item.venueNeedle) ?? undefined,
-      originalProviderOrientation: parseSnapshot(item.originalProviderOrientation),
-      observedFlippedProviderOrientation: parseSnapshot(
-        item.observedFlippedProviderOrientation
-      ),
+      kickoffUtc: kickoffUtcRaw,
+      venue,
+      neutralSite,
+      originalProviderOrientation: original,
+      observedFlippedProviderOrientation: flipped,
       notes: asString(item.notes) ?? undefined,
     });
   }
@@ -257,25 +432,181 @@ export function loadOrientationReconciliationContractFromRepoRoot(
   return parsed.contract;
 }
 
-function providerKickoffIso(game: CfbdProviderGame): string | null {
-  const raw = game.startDate ?? game.start_date ?? null;
-  if (!raw || typeof raw !== 'string') return null;
-  const d = new Date(raw);
-  if (Number.isNaN(d.getTime())) return null;
-  return d.toISOString();
+function evidenceFailures(options: {
+  entry: OrientationReconciliationEntry;
+  season: number;
+  week: number;
+  providerGame: CfbdProviderGame;
+  providerHomeTeamId: string;
+  providerAwayTeamId: string;
+}): string[] {
+  const failures: string[] = [];
+  const { entry, providerGame } = options;
+  const eventId = providerEventId(providerGame);
+  const seasonType = providerSeasonType(providerGame);
+  const neutral = providerNeutralSite(providerGame);
+  const kickoffRaw =
+    typeof providerGame.startDate === 'string'
+      ? providerGame.startDate
+      : typeof providerGame.start_date === 'string'
+        ? providerGame.start_date
+        : null;
+  const kickoff = parseKickoffExplicit(kickoffRaw);
+  const venue = asString(providerGame.venue);
+
+  if (entry.provider !== 'cfbd') {
+    failures.push(`provider must be cfbd (entry=${entry.id})`);
+  }
+  if (options.season !== entry.season || options.week !== entry.week) {
+    failures.push(
+      `requested season/week ${options.season}/${options.week} != entry ${entry.season}/${entry.week}`
+    );
+  }
+  if (providerGame.season !== entry.season) {
+    failures.push(
+      `providerGame.season ${String(providerGame.season)} != entry.season ${entry.season}`
+    );
+  }
+  if (providerGame.week !== entry.week) {
+    failures.push(
+      `providerGame.week ${String(providerGame.week)} != entry.week ${entry.week}`
+    );
+  }
+  if (eventId !== entry.providerEventId) {
+    failures.push(
+      `providerEventId ${String(eventId)} != entry ${entry.providerEventId}`
+    );
+  }
+  if (!seasonType) {
+    failures.push('provider seasonType missing');
+  } else if (seasonType !== entry.seasonType) {
+    failures.push(
+      `provider seasonType ${seasonType} != entry ${entry.seasonType}`
+    );
+  }
+  if (neutral === null) {
+    failures.push('provider neutralSite missing');
+  } else if (neutral !== entry.neutralSite) {
+    failures.push(
+      `provider neutralSite ${String(neutral)} != entry ${String(entry.neutralSite)}`
+    );
+  }
+  if (kickoff.ok === false) {
+    failures.push(`provider kickoff rejected: ${kickoff.reason}`);
+  } else if (kickoff.utcIso !== entry.kickoffUtc) {
+    failures.push(
+      `provider kickoff ${kickoff.utcIso} != entry ${entry.kickoffUtc}`
+    );
+  }
+  if (!venue) {
+    failures.push('provider venue missing');
+  } else if (venue !== entry.venue) {
+    failures.push(`provider venue "${venue}" != entry "${entry.venue}" (exact identity required)`);
+  }
+  if (
+    teamSetKey(options.providerHomeTeamId, options.providerAwayTeamId) !==
+    teamSetKey(entry.canonicalHomeTeamId, entry.canonicalAwayTeamId)
+  ) {
+    failures.push(
+      `provider team pair ${options.providerAwayTeamId}-${options.providerHomeTeamId} != entry pair ${entry.canonicalAwayTeamId}-${entry.canonicalHomeTeamId}`
+    );
+  }
+
+  const isFlipped =
+    options.providerHomeTeamId ===
+      entry.observedFlippedProviderOrientation.homeTeamId &&
+    options.providerAwayTeamId ===
+      entry.observedFlippedProviderOrientation.awayTeamId;
+  const isOriginal =
+    options.providerHomeTeamId === entry.originalProviderOrientation.homeTeamId &&
+    options.providerAwayTeamId === entry.originalProviderOrientation.awayTeamId;
+  if (!isFlipped && !isOriginal) {
+    failures.push(
+      `provider orientation ${options.providerAwayTeamId}-${options.providerHomeTeamId} matches neither original nor observedFlipped for ${entry.id}`
+    );
+  }
+
+  return failures;
 }
 
-function finiteScore(value: unknown): number | null {
-  if (value === null || value === undefined) return null;
-  const n = Number(value);
-  if (!Number.isInteger(n) || n < 0) return null;
-  return n;
+function relevantEntries(options: {
+  contract: OrientationReconciliationContract;
+  season: number;
+  week: number;
+  providerGame: CfbdProviderGame;
+  providerHomeTeamId: string;
+  providerAwayTeamId: string;
+}): OrientationReconciliationEntry[] {
+  const eventId = providerEventId(options.providerGame);
+  const teamKey = teamSetKey(
+    options.providerHomeTeamId,
+    options.providerAwayTeamId
+  );
+  const out: OrientationReconciliationEntry[] = [];
+  const seen = new Set<string>();
+  for (const entry of options.contract.entries) {
+    if (entry.season !== options.season || entry.week !== options.week) continue;
+    const byEvent = eventId !== null && entry.providerEventId === eventId;
+    const byTeams =
+      teamSetKey(entry.canonicalHomeTeamId, entry.canonicalAwayTeamId) ===
+      teamKey;
+    if (!byEvent && !byTeams) continue;
+    if (seen.has(entry.id)) continue;
+    seen.add(entry.id);
+    out.push(entry);
+  }
+  return out;
 }
 
-function teamSetKey(a: string, b: string): string {
-  return [a, b].sort().join('|');
+/**
+ * Classify a provider game against the incident contract.
+ * - none: ordinary path allowed
+ * - apply / already_canonical: full evidence match
+ * - blocked: contract-touching evidence that is incomplete/inconsistent (fail closed)
+ */
+export function classifyProviderOrientation(options: {
+  contract: OrientationReconciliationContract;
+  season: number;
+  week: number;
+  providerGame: CfbdProviderGame;
+  providerHomeTeamId: string;
+  providerAwayTeamId: string;
+}): OrientationClassifyResult {
+  const relevant = relevantEntries(options);
+  if (relevant.length === 0) return { kind: 'none' };
+  if (relevant.length > 1) {
+    return {
+      kind: 'blocked',
+      entry: null,
+      reasons: [
+        `ambiguous/duplicate orientation mappings for provider event ${String(
+          providerEventId(options.providerGame)
+        )}: ${relevant.map((e) => e.id).join(',')}`,
+      ],
+    };
+  }
+
+  const entry = relevant[0];
+  const failures = evidenceFailures({ ...options, entry });
+  if (failures.length) {
+    return {
+      kind: 'blocked',
+      entry,
+      reasons: failures.map((f) => `orientation mapping ${entry.id}: ${f}`),
+    };
+  }
+
+  const isOriginal =
+    options.providerHomeTeamId === entry.originalProviderOrientation.homeTeamId &&
+    options.providerAwayTeamId === entry.originalProviderOrientation.awayTeamId;
+  return {
+    kind: isOriginal ? 'already_canonical' : 'apply',
+    entry,
+    reasons: [],
+  };
 }
 
+/** @deprecated Prefer classifyProviderOrientation — kept for call-site clarity. */
 export function findOrientationEntryForProviderGame(options: {
   contract: OrientationReconciliationContract;
   season: number;
@@ -284,43 +615,14 @@ export function findOrientationEntryForProviderGame(options: {
   providerHomeTeamId: string;
   providerAwayTeamId: string;
 }): OrientationReconciliationEntry | null {
-  const eventId = options.providerGame.id;
-  if (eventId === null || eventId === undefined || !Number.isInteger(eventId)) {
-    return null;
+  const classified = classifyProviderOrientation(options);
+  if (classified.kind === 'apply' || classified.kind === 'already_canonical') {
+    return classified.entry;
   }
-  const kickoff = providerKickoffIso(options.providerGame);
-  if (!kickoff) return null;
-
-  const matches = options.contract.entries.filter((entry) => {
-    if (entry.season !== options.season || entry.week !== options.week) {
-      return false;
-    }
-    if (entry.providerEventId !== eventId) return false;
-    if (entry.kickoffUtc !== kickoff) return false;
-    if (
-      teamSetKey(entry.canonicalHomeTeamId, entry.canonicalAwayTeamId) !==
-      teamSetKey(options.providerHomeTeamId, options.providerAwayTeamId)
-    ) {
-      return false;
-    }
-    if (entry.venueNeedle) {
-      const venue = String(options.providerGame.venue ?? '');
-      if (!venue.toLowerCase().includes(entry.venueNeedle.toLowerCase())) {
-        return false;
-      }
-    }
-    return true;
-  });
-
-  if (matches.length === 0) return null;
-  if (matches.length > 1) {
-    throw new Error(
-      `ambiguous orientation mapping for provider event ${eventId}: ${matches
-        .map((m) => m.id)
-        .join(',')}`
-    );
+  if (classified.kind === 'blocked') {
+    throw new Error(classified.reasons.join('; '));
   }
-  return matches[0];
+  return null;
 }
 
 function mapScoresByTeamIdentity(options: {
@@ -344,6 +646,60 @@ function mapScoresByTeamIdentity(options: {
   };
 }
 
+function assertNoDoubleTranspose(options: {
+  entry: OrientationReconciliationEntry;
+  applied: boolean;
+  providerHomeTeamId: string;
+  providerAwayTeamId: string;
+  providerHomePoints: number | null;
+  providerAwayPoints: number | null;
+  canonicalHomePoints: number | null;
+  canonicalAwayPoints: number | null;
+}): string | null {
+  if (!options.applied) return null;
+  if (
+    options.providerHomePoints === null ||
+    options.providerAwayPoints === null ||
+    options.canonicalHomePoints === null ||
+    options.canonicalAwayPoints === null
+  ) {
+    return null;
+  }
+  // Applied remap must not leave scores in provider home/away slots.
+  if (
+    options.canonicalHomePoints === options.providerHomePoints &&
+    options.canonicalAwayPoints === options.providerAwayPoints &&
+    (options.providerHomeTeamId !== options.entry.canonicalHomeTeamId ||
+      options.providerAwayTeamId !== options.entry.canonicalAwayTeamId)
+  ) {
+    return `orientation mapping ${options.entry.id} refused double-transpose/no-op score copy under flipped provider orientation`;
+  }
+  // Expected team-identity mapping for known snapshots when present.
+  const expectedHome =
+    options.entry.observedFlippedProviderOrientation.canonicalHomeScore ?? null;
+  const expectedAway =
+    options.entry.observedFlippedProviderOrientation.canonicalAwayScore ?? null;
+  if (
+    expectedHome !== null &&
+    expectedAway !== null &&
+    options.providerHomeTeamId ===
+      options.entry.observedFlippedProviderOrientation.homeTeamId &&
+    options.providerAwayTeamId ===
+      options.entry.observedFlippedProviderOrientation.awayTeamId &&
+    options.providerHomePoints ===
+      (options.entry.observedFlippedProviderOrientation.providerHomePoints ??
+        null) &&
+    options.providerAwayPoints ===
+      (options.entry.observedFlippedProviderOrientation.providerAwayPoints ??
+        null) &&
+    (options.canonicalHomePoints !== expectedHome ||
+      options.canonicalAwayPoints !== expectedAway)
+  ) {
+    return `orientation mapping ${options.entry.id} score identity mismatch: expected home=${expectedHome} away=${expectedAway} got home=${options.canonicalHomePoints} away=${options.canonicalAwayPoints}`;
+  }
+  return null;
+}
+
 export function projectScoreOrientation(options: {
   contract: OrientationReconciliationContract;
   season: number;
@@ -353,8 +709,11 @@ export function projectScoreOrientation(options: {
   providerAwayTeamId: string;
   providerHomePoints: number | null;
   providerAwayPoints: number | null;
-}): ScoreOrientationProjection | null {
-  const entry = findOrientationEntryForProviderGame({
+}):
+  | { kind: 'none' }
+  | { kind: 'projected'; projection: ScoreOrientationProjection }
+  | { kind: 'blocked'; reasons: string[] } {
+  const classified = classifyProviderOrientation({
     contract: options.contract,
     season: options.season,
     week: options.week,
@@ -362,8 +721,12 @@ export function projectScoreOrientation(options: {
     providerHomeTeamId: options.providerHomeTeamId,
     providerAwayTeamId: options.providerAwayTeamId,
   });
-  if (!entry) return null;
+  if (classified.kind === 'none') return { kind: 'none' };
+  if (classified.kind === 'blocked') {
+    return { kind: 'blocked', reasons: classified.reasons };
+  }
 
+  const entry = classified.entry;
   const providerBuiltGameId = buildGameId(
     options.season,
     options.week,
@@ -379,10 +742,20 @@ export function projectScoreOrientation(options: {
     canonicalAwayTeamId: entry.canonicalAwayTeamId,
   });
 
-  const alreadyCanonical =
-    providerBuiltGameId === entry.canonicalGameId &&
-    options.providerHomeTeamId === entry.canonicalHomeTeamId &&
-    options.providerAwayTeamId === entry.canonicalAwayTeamId;
+  const alreadyCanonical = classified.kind === 'already_canonical';
+  const transposeGuard = assertNoDoubleTranspose({
+    entry,
+    applied: !alreadyCanonical,
+    providerHomeTeamId: options.providerHomeTeamId,
+    providerAwayTeamId: options.providerAwayTeamId,
+    providerHomePoints: options.providerHomePoints,
+    providerAwayPoints: options.providerAwayPoints,
+    canonicalHomePoints: mapped.homePoints,
+    canonicalAwayPoints: mapped.awayPoints,
+  });
+  if (transposeGuard) {
+    return { kind: 'blocked', reasons: [transposeGuard] };
+  }
 
   const diagnostic: OrientationApplyDiagnostic = {
     mappingId: entry.id,
@@ -404,32 +777,81 @@ export function projectScoreOrientation(options: {
   };
 
   return {
-    gameId: entry.canonicalGameId,
-    homeTeamId: entry.canonicalHomeTeamId,
-    awayTeamId: entry.canonicalAwayTeamId,
-    homePoints: mapped.homePoints,
-    awayPoints: mapped.awayPoints,
-    rawProviderHomeTeamId: options.providerHomeTeamId,
-    rawProviderAwayTeamId: options.providerAwayTeamId,
-    rawProviderHomePoints: options.providerHomePoints,
-    rawProviderAwayPoints: options.providerAwayPoints,
-    diagnostic,
+    kind: 'projected',
+    projection: {
+      gameId: entry.canonicalGameId,
+      homeTeamId: entry.canonicalHomeTeamId,
+      awayTeamId: entry.canonicalAwayTeamId,
+      homePoints: mapped.homePoints,
+      awayPoints: mapped.awayPoints,
+      rawProviderHomeTeamId: options.providerHomeTeamId,
+      rawProviderAwayTeamId: options.providerAwayTeamId,
+      rawProviderHomePoints: options.providerHomePoints,
+      rawProviderAwayPoints: options.providerAwayPoints,
+      diagnostic,
+    },
   };
 }
 
-export function reconcileScheduleOrientation(options: {
+function validateExistingCanonicalGame(
+  entry: OrientationReconciliationEntry,
+  existing: ExistingCanonicalGameRow
+): string[] {
+  const blockers: string[] = [];
+  if (
+    existing.homeTeamId !== entry.canonicalHomeTeamId ||
+    existing.awayTeamId !== entry.canonicalAwayTeamId ||
+    existing.season !== entry.season ||
+    existing.week !== entry.week
+  ) {
+    blockers.push(
+      `orientation mapping ${entry.id} canonical identity drift on ${entry.canonicalGameId}`
+    );
+  }
+  const existingKickoff = utcIsoFromDate(existing.date);
+  if (!existingKickoff) {
+    blockers.push(
+      `orientation mapping ${entry.id} existing Game.date unparseable on ${entry.canonicalGameId}`
+    );
+  } else if (existingKickoff !== entry.kickoffUtc) {
+    blockers.push(
+      `orientation mapping ${entry.id} existing Game.date ${existingKickoff} != entry kickoff ${entry.kickoffUtc}`
+    );
+  }
+  const existingVenue = asString(existing.venue);
+  if (!existingVenue) {
+    blockers.push(
+      `orientation mapping ${entry.id} existing Game.venue missing on ${entry.canonicalGameId}`
+    );
+  } else if (existingVenue !== entry.venue) {
+    blockers.push(
+      `orientation mapping ${entry.id} existing Game.venue "${existingVenue}" != entry "${entry.venue}"`
+    );
+  }
+  if (existing.neutralSite === null || existing.neutralSite === undefined) {
+    blockers.push(
+      `orientation mapping ${entry.id} existing Game.neutralSite missing on ${entry.canonicalGameId}`
+    );
+  } else if (existing.neutralSite !== entry.neutralSite) {
+    blockers.push(
+      `orientation mapping ${entry.id} existing Game.neutralSite ${String(existing.neutralSite)} != entry ${String(entry.neutralSite)}`
+    );
+  }
+  return blockers;
+}
+
+export function reconcileScheduleOrientation<
+  T extends Pick<NormalizedScheduleGame, 'id' | 'homeTeamId' | 'awayTeamId'>,
+>(options: {
   contract: OrientationReconciliationContract;
   season: number;
   week: number;
   providerGames: CfbdProviderGame[];
   teamResolutions: Map<string, TeamResolutionResult>;
-  normalized: NormalizedScheduleGame[];
+  normalized: T[];
   existingGameIds: Set<string>;
-  existingById: Map<
-    string,
-    { id: string; homeTeamId: string; awayTeamId: string; season: number; week: number }
-  >;
-}): ScheduleOrientationReconcileResult {
+  existingById: Map<string, ExistingCanonicalGameRow>;
+}): ScheduleOrientationReconcileResult<T> {
   const blockers: string[] = [];
   const diagnostics: OrientationApplyDiagnostic[] = [];
   const rewritten = options.normalized.map((g) => ({ ...g }));
@@ -440,22 +862,21 @@ export function reconcileScheduleOrientation(options: {
     const awayRes = options.teamResolutions.get(providerGame.awayTeam);
     if (!homeRes?.resolvedId || !awayRes?.resolvedId) continue;
 
-    let entry: OrientationReconciliationEntry | null = null;
-    try {
-      entry = findOrientationEntryForProviderGame({
-        contract: options.contract,
-        season: options.season,
-        week: options.week,
-        providerGame,
-        providerHomeTeamId: homeRes.resolvedId,
-        providerAwayTeamId: awayRes.resolvedId,
-      });
-    } catch (err) {
-      blockers.push(err instanceof Error ? err.message : String(err));
+    const classified = classifyProviderOrientation({
+      contract: options.contract,
+      season: options.season,
+      week: options.week,
+      providerGame,
+      providerHomeTeamId: homeRes.resolvedId,
+      providerAwayTeamId: awayRes.resolvedId,
+    });
+    if (classified.kind === 'none') continue;
+    if (classified.kind === 'blocked') {
+      blockers.push(...classified.reasons);
       continue;
     }
-    if (!entry) continue;
 
+    const entry = classified.entry;
     const providerBuiltGameId = buildGameId(
       options.season,
       options.week,
@@ -469,15 +890,9 @@ export function reconcileScheduleOrientation(options: {
       );
       continue;
     }
-    if (
-      existing.homeTeamId !== entry.canonicalHomeTeamId ||
-      existing.awayTeamId !== entry.canonicalAwayTeamId ||
-      existing.season !== entry.season ||
-      existing.week !== entry.week
-    ) {
-      blockers.push(
-        `orientation mapping ${entry.id} canonical identity drift on ${entry.canonicalGameId}`
-      );
+    const existingBlockers = validateExistingCanonicalGame(entry, existing);
+    if (existingBlockers.length) {
+      blockers.push(...existingBlockers);
       continue;
     }
 
@@ -489,11 +904,7 @@ export function reconcileScheduleOrientation(options: {
       continue;
     }
 
-    const alreadyCanonical =
-      providerBuiltGameId === entry.canonicalGameId &&
-      row.homeTeamId === entry.canonicalHomeTeamId &&
-      row.awayTeamId === entry.canonicalAwayTeamId;
-
+    const alreadyCanonical = classified.kind === 'already_canonical';
     const diagnostic: OrientationApplyDiagnostic = {
       mappingId: entry.id,
       providerEventId: entry.providerEventId,
@@ -516,11 +927,11 @@ export function reconcileScheduleOrientation(options: {
 
     if (alreadyCanonical) continue;
 
-    // Rewrite normalized identity to canonical; retain raw provider names.
     byProviderBuiltId.delete(providerBuiltGameId);
     row.id = entry.canonicalGameId;
     row.homeTeamId = entry.canonicalHomeTeamId;
     row.awayTeamId = entry.canonicalAwayTeamId;
+    // Keep venue/neutral/date from provider only when they already matched entry.
     if (byProviderBuiltId.has(entry.canonicalGameId)) {
       blockers.push(
         `orientation mapping ${entry.id} would duplicate canonical id ${entry.canonicalGameId}`
@@ -530,7 +941,6 @@ export function reconcileScheduleOrientation(options: {
     byProviderBuiltId.set(entry.canonicalGameId, row);
   }
 
-  // Fail closed: never invent creates for a mapped flipped id after rewrite.
   for (const d of diagnostics) {
     if (!d.applied) continue;
     if (!options.existingGameIds.has(d.canonicalGameId)) {
