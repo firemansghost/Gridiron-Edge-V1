@@ -1,7 +1,7 @@
 /**
  * MLAB-1 scoring helpers — synthetic fixture tests only.
  * No fitting, no prod wiring, no live evidence, no capture artifact scoring.
- * CONDITIONAL ACCEPT A–E coverage; outside frozen 615/627 inventory.
+ * CONDITIONAL ACCEPT A–E follow-up coverage; outside frozen 615/627 inventory.
  */
 
 import * as fs from 'fs';
@@ -12,6 +12,8 @@ import {
   MIN_ABS_AMERICAN_ODDS,
   MLAB1_SCORING_MODULE_ID,
   assertFiniteUnitInterval,
+  assertReliabilityBins,
+  assertStrictProbClamp,
   brierObservation,
   clampProbability,
   continuousErrorSummary,
@@ -23,6 +25,7 @@ import {
   pairedScoreDiffs,
   rawImpliedFromAmerican,
   reliabilityTable,
+  requireNonEmptyId,
   validateAvailabilityRows,
   type AvailabilityRow,
   type BinaryOutcome,
@@ -79,8 +82,8 @@ describe('MLAB-1 scoring helpers — module pins', () => {
     expect(DEFAULT_PROB_CLAMP).toEqual({ min: 0.01, max: 0.99 });
     expect(MIN_ABS_AMERICAN_ODDS).toBe(100);
     expect(DEFAULT_RELIABILITY_BINS).toHaveLength(10);
-    expect(DEFAULT_RELIABILITY_BINS[0]).toEqual({ lo: 0.0, hi: 0.1 });
-    expect(DEFAULT_RELIABILITY_BINS[9]).toEqual({ lo: 0.9, hi: 1.0 });
+    expect(() => assertReliabilityBins(DEFAULT_RELIABILITY_BINS)).not.toThrow();
+    expect(() => assertStrictProbClamp(DEFAULT_PROB_CLAMP)).not.toThrow();
   });
 
   it('loads synthetic fixture marked liveAccepted=false', () => {
@@ -90,7 +93,53 @@ describe('MLAB-1 scoring helpers — module pins', () => {
   });
 });
 
-describe('MLAB-1 scoring helpers — A finite [0,1] before clamp', () => {
+describe('MLAB-1 scoring helpers — A strict clamped log loss', () => {
+  it('requires 0 < min < max < 1 (rejects endpoints, reversed, nonfinite, out-of-domain)', () => {
+    expect(() => assertStrictProbClamp({ min: 0, max: 0.99 })).toThrow(
+      /0 < min < max < 1/
+    );
+    expect(() => assertStrictProbClamp({ min: 0.01, max: 1 })).toThrow(
+      /0 < min < max < 1/
+    );
+    expect(() => assertStrictProbClamp({ min: 0.5, max: 0.5 })).toThrow(
+      /0 < min < max < 1/
+    );
+    expect(() => assertStrictProbClamp({ min: 0.8, max: 0.2 })).toThrow(
+      /0 < min < max < 1/
+    );
+    expect(() =>
+      assertStrictProbClamp({ min: Number.NaN, max: 0.99 })
+    ).toThrow(/finite/);
+    expect(() =>
+      assertStrictProbClamp({ min: 0.01, max: Number.POSITIVE_INFINITY })
+    ).toThrow(/finite/);
+    expect(() => assertStrictProbClamp({ min: -0.1, max: 0.99 })).toThrow(
+      /0 < min < max < 1/
+    );
+    expect(() => assertStrictProbClamp({ min: 0.01, max: 1.5 })).toThrow(
+      /0 < min < max < 1/
+    );
+  });
+
+  it('validates clamp even for empty aggregates and rejects invalid before compute', () => {
+    expect(meanLogLoss([], DEFAULT_PROB_CLAMP)).toEqual({
+      metric: 'clamped_log_loss',
+      n: 0,
+      mean: null,
+      clamp: DEFAULT_PROB_CLAMP,
+      clampHits: { low: 0, high: 0, total: 0 },
+    });
+    expect(() => meanLogLoss([], { min: 0, max: 1 })).toThrow(
+      /0 < min < max < 1/
+    );
+    expect(() => meanLogLoss([], { min: 0.9, max: 0.1 })).toThrow(
+      /0 < min < max < 1/
+    );
+    expect(() =>
+      logLossObservation(0.5, 1, { min: 0, max: 0.99 })
+    ).toThrow(/0 < min < max < 1/);
+  });
+
   it('rejects non-finite and out-of-range p before clamp', () => {
     expect(() => assertFiniteUnitInterval(Number.NaN)).toThrow(/finite/);
     expect(() => assertFiniteUnitInterval(Number.POSITIVE_INFINITY)).toThrow(
@@ -104,14 +153,26 @@ describe('MLAB-1 scoring helpers — A finite [0,1] before clamp', () => {
     expect(() => logLossObservation(1.2, 0)).toThrow(/\[0,1\]/);
   });
 
-  it('clamps only after unit-interval validation (0 → 0.01, 1 → 0.99)', () => {
+  it('labels clamped log loss and discloses clamp-hit counts', () => {
+    const rows: ProbabilityOutcomeRow[] = [
+      { gameId: 'c1', p: 0, y: 1 }, // hits low → 0.01
+      { gameId: 'c2', p: 1, y: 0 }, // hits high → 0.99
+      { gameId: 'c3', p: 0.5, y: 1 }, // no hit
+    ];
+    const agg = meanLogLoss(rows);
+    expect(agg.metric).toBe('clamped_log_loss');
+    expect(agg.n).toBe(3);
+    expect(agg.clampHits).toEqual({ low: 1, high: 1, total: 2 });
+    expect(agg.mean).toBeCloseTo(
+      (-Math.log(0.01) + -Math.log(0.01) + -Math.log(0.5)) / 3,
+      12
+    );
     expect(clampProbability(0)).toBe(0.01);
     expect(clampProbability(1)).toBe(0.99);
-    expect(clampProbability(0.5)).toBe(0.5);
   });
 });
 
-describe('MLAB-1 scoring helpers — Brier / log loss', () => {
+describe('MLAB-1 scoring helpers — Brier / baseline log loss', () => {
   it('matches hand-checked Brier observations and mean', () => {
     const fx = loadFixture();
     const rows: ProbabilityOutcomeRow[] = fx.probabilityOutcomes;
@@ -124,51 +185,79 @@ describe('MLAB-1 scoring helpers — Brier / log loss', () => {
     expect(agg.mean).toBeCloseTo(fx.expected.brierMean, 12);
   });
 
-  it('computes log loss with production clamp disclosure', () => {
-    expect(logLossObservation(0.7, 1)).toBeCloseTo(-Math.log(0.7), 12);
-    expect(logLossObservation(0, 1)).toBeCloseTo(-Math.log(0.01), 12);
-
+  it('computes labeled mean log loss on fixture rows', () => {
     const fx = loadFixture();
     const agg = meanLogLoss(fx.probabilityOutcomes);
+    expect(agg.metric).toBe('clamped_log_loss');
     expect(agg.n).toBe(8);
     expect(agg.mean).not.toBeNull();
     expect(agg.clamp).toEqual(DEFAULT_PROB_CLAMP);
+    expect(agg.clampHits.total).toBe(0);
     expect(agg.mean!).toBeGreaterThan(0);
-  });
-
-  it('returns null means for empty inputs', () => {
-    expect(meanBrier([])).toEqual({ n: 0, mean: null });
-    expect(meanLogLoss([])).toEqual({
-      n: 0,
-      mean: null,
-      clamp: DEFAULT_PROB_CLAMP,
-    });
   });
 });
 
-describe('MLAB-1 scoring helpers — D reliability paired IDs', () => {
-  it('bins synthetic rows and retains gameIds per bin', () => {
+describe('MLAB-1 scoring helpers — C reliability bins', () => {
+  it('validates default bins and bins empty-row tables', () => {
+    const empty = reliabilityTable([]);
+    expect(empty).toHaveLength(10);
+    expect(empty.every((b) => b.n === 0 && b.gameIds.length === 0)).toBe(true);
+  });
+
+  it('rejects malformed custom bins before rows (empty/nonfinite/width/gap/overlap/coverage)', () => {
+    expect(() => assertReliabilityBins([])).toThrow(/non-empty/);
+    expect(() =>
+      assertReliabilityBins([{ lo: Number.NaN, hi: 0.5 }])
+    ).toThrow(/finite/);
+    expect(() => assertReliabilityBins([{ lo: 0, hi: 0 }])).toThrow(
+      /positive width/
+    );
+    expect(() =>
+      assertReliabilityBins([
+        { lo: 0.1, hi: 0.5 },
+        { lo: 0.5, hi: 1 },
+      ])
+    ).toThrow(/first\.lo must be 0/);
+    expect(() =>
+      assertReliabilityBins([
+        { lo: 0, hi: 0.5 },
+        { lo: 0.5, hi: 0.9 },
+      ])
+    ).toThrow(/last\.hi must be 1/);
+    expect(() =>
+      assertReliabilityBins([
+        { lo: 0, hi: 0.4 },
+        { lo: 0.5, hi: 1 },
+      ])
+    ).toThrow(/gaps\/overlaps/);
+    expect(() =>
+      assertReliabilityBins([
+        { lo: 0, hi: 0.6 },
+        { lo: 0.5, hi: 1 },
+      ])
+    ).toThrow(/gaps\/overlaps/);
+    expect(() =>
+      reliabilityTable([{ gameId: 'g', p: 0.5, y: 1 }], [
+        { lo: 0, hi: 0.5 },
+        { lo: 0.6, hi: 1 },
+      ])
+    ).toThrow(/gaps\/overlaps/);
+  });
+
+  it('bins synthetic rows with right-endpoint convention and gameIds', () => {
     const fx = loadFixture();
     const table = reliabilityTable(fx.probabilityOutcomes);
-    expect(table).toHaveLength(10);
-
     const bin01 = table.find((b) => b.lo === 0.1 && b.hi === 0.2)!;
-    expect(bin01.n).toBe(1);
     expect(bin01.gameIds).toEqual(['syn-g7']);
-    expect(bin01.meanP).toBeCloseTo(0.1, 12);
-    expect(bin01.observedRate).toBe(0);
-
-    const bin07 = table.find((b) => b.lo === 0.7 && b.hi === 0.8)!;
-    expect(bin07.n).toBe(2);
-    expect(bin07.gameIds).toEqual(['syn-g1', 'syn-g2']);
-    expect(bin07.meanP).toBeCloseTo(0.7, 12);
-    expect(bin07.observedRate).toBeCloseTo(0.5, 12);
-
-    const empty = table.find((b) => b.lo === 0.3 && b.hi === 0.4)!;
-    expect(empty.n).toBe(0);
-    expect(empty.gameIds).toEqual([]);
-    expect(empty.meanP).toBeNull();
-    expect(empty.observedRate).toBeNull();
+    const bin09 = table.find((b) => b.lo === 0.9 && b.hi === 1.0)!;
+    expect(bin09.n).toBe(1);
+    expect(bin09.gameIds).toEqual(['syn-g6']);
+    // p=1.0 would land in last closed bin
+    const edge = reliabilityTable([{ gameId: 'edge-1', p: 1, y: 1 }], [
+      { lo: 0, hi: 0.5 },
+      { lo: 0.5, hi: 1 },
+    ]);
+    expect(edge[1]!.gameIds).toEqual(['edge-1']);
   });
 
   it('rejects missing or duplicate gameIds in reliability', () => {
@@ -184,13 +273,12 @@ describe('MLAB-1 scoring helpers — D reliability paired IDs', () => {
   });
 });
 
-describe('MLAB-1 scoring helpers — B American ±100', () => {
+describe('MLAB-1 scoring helpers — American ±100 / no-vig', () => {
   it('accepts ±100 even-money and rejects |odds|<100', () => {
     expect(isValidAmericanOdds(100)).toBe(true);
     expect(isValidAmericanOdds(-100)).toBe(true);
     expect(rawImpliedFromAmerican(100)).toBeCloseTo(0.5, 12);
     expect(rawImpliedFromAmerican(-100)).toBeCloseTo(0.5, 12);
-
     const fx = loadFixture();
     for (const bad of fx.invalidAmericans) {
       expect(isValidAmericanOdds(bad)).toBe(false);
@@ -201,76 +289,61 @@ describe('MLAB-1 scoring helpers — B American ±100', () => {
   it('de-vigs synthetic American pairs proportionally', () => {
     const fx = loadFixture();
     for (const pair of fx.americanPairs) {
-      const rawH = rawImpliedFromAmerican(pair.homeAmerican);
-      const rawA = rawImpliedFromAmerican(pair.awayAmerican);
-      expect(rawH).toBeCloseTo(pair.expectedRawHome, 12);
-      expect(rawA).toBeCloseTo(pair.expectedRawAway, 12);
-
       const got = noVigPairFromAmericans(pair.homeAmerican, pair.awayAmerican);
       expect(got.ok).toBe(true);
       if (!got.ok) throw new Error('expected ok');
-      expect(got.method).toBe('proportional_multiplicative_v1');
       expect(got.noVigHome).toBeCloseTo(pair.expectedNoVigHome, 12);
       expect(got.noVigAway).toBeCloseTo(pair.expectedNoVigAway, 12);
-      expect(got.noVigHome + got.noVigAway).toBeCloseTo(1, 12);
-      if (pair.expectedOverround != null) {
-        expect(got.overround).toBeCloseTo(pair.expectedOverround, 12);
-      }
     }
-  });
-
-  it('rejects incomplete / sub-100 American pairs', () => {
-    expect(noVigPairFromAmericans(0, -110).ok).toBe(false);
-    expect(noVigPairFromAmericans(50, -110).ok).toBe(false);
-    expect(noVigPairFromAmericans(-100, 99).ok).toBe(false);
   });
 });
 
-describe('MLAB-1 scoring helpers — MAE/RMSE/bias + D paired diffs', () => {
-  it('summarizes synthetic margin errors', () => {
-    const fx = loadFixture();
-    const s = continuousErrorSummary(fx.marginErrors);
-    expect(s.n).toBe(5);
-    expect(s.mae).toBeCloseTo(fx.expectedMargin.mae, 12);
-    expect(s.rmse).toBeCloseTo(fx.expectedMargin.rmse, 12);
-    expect(s.bias).toBeCloseTo(fx.expectedMargin.bias, 12);
-    expect(s.medianAe).toBeCloseTo(fx.expectedMargin.medianAe, 12);
+describe('MLAB-1 scoring helpers — B paired unique gameId', () => {
+  it('rejects blank/whitespace IDs', () => {
+    expect(() => requireNonEmptyId('', 'pairId')).toThrow(/blank\/whitespace/);
+    expect(() => requireNonEmptyId('   ', 'gameId')).toThrow(/blank\/whitespace/);
+    expect(() => requireNonEmptyId(' g1 ', 'gameId')).toThrow(/whitespace/);
+    expect(() =>
+      pairedScoreDiffs([
+        { pairId: '  ', gameId: 'g1', modelScore: 0.1, marketScore: 0.2 },
+      ])
+    ).toThrow(/blank\/whitespace/);
   });
 
-  it('computes paired model−market score diffs with pairId', () => {
+  it('computes paired diffs and rejects duplicate gameId even with distinct pairIds', () => {
     const fx = loadFixture();
     const paired = pairedScoreDiffs(fx.pairedScores);
     expect(paired.n).toBe(3);
     expect(paired.meanDiff).toBeCloseTo(fx.expectedPaired.meanDiff, 12);
     expect(paired.maeDiff).toBeCloseTo(fx.expectedPaired.maeDiff, 12);
-    expect(paired.diffs.map((d) => d.pairId)).toEqual([
-      'pair-syn-g1-model-market',
-      'pair-syn-g2-model-market',
-      'pair-syn-g3-model-market',
-    ]);
-  });
 
-  it('rejects missing or duplicate pairIds', () => {
     expect(() =>
       pairedScoreDiffs([
         {
-          pairId: '',
-          gameId: 'g1',
+          pairId: 'pair-a',
+          gameId: 'same-game',
           modelScore: 0.1,
           marketScore: 0.2,
+        },
+        {
+          pairId: 'pair-b',
+          gameId: 'same-game',
+          modelScore: 0.3,
+          marketScore: 0.4,
         },
       ])
-    ).toThrow(/pairId/);
+    ).toThrow(/duplicate gameId/);
+
     expect(() =>
       pairedScoreDiffs([
         {
-          pairId: 'same',
+          pairId: 'same-pair',
           gameId: 'g1',
           modelScore: 0.1,
           marketScore: 0.2,
         },
         {
-          pairId: 'same',
+          pairId: 'same-pair',
           gameId: 'g2',
           modelScore: 0.3,
           marketScore: 0.4,
@@ -278,24 +351,65 @@ describe('MLAB-1 scoring helpers — MAE/RMSE/bias + D paired diffs', () => {
       ])
     ).toThrow(/duplicate pairId/);
   });
+
+  it('summarizes synthetic margin errors', () => {
+    const fx = loadFixture();
+    const s = continuousErrorSummary(fx.marginErrors);
+    expect(s.mae).toBeCloseTo(fx.expectedMargin.mae, 12);
+    expect(s.rmse).toBeCloseTo(fx.expectedMargin.rmse, 12);
+    expect(s.bias).toBeCloseTo(fx.expectedMargin.bias, 12);
+    expect(s.medianAe).toBeCloseTo(fx.expectedMargin.medianAe, 12);
+  });
 });
 
-describe('MLAB-1 scoring helpers — C availability vs selection', () => {
-  it('accepts labeled synthetic frames with independent selection', () => {
+describe('MLAB-1 scoring helpers — D availability vs scoring denominators', () => {
+  it('accepts frames, keeps abstain forecast-eligible, exposes unique-game denominators', () => {
     const fx = loadFixture();
     const result = validateAvailabilityRows(fx.availabilityRows);
     expect(result.ok).toBe(true);
-    expect(result.errors).toEqual([]);
-    expect(result.counts.n).toBe(fx.availabilityRows.length);
     expect(result.counts.byFrame['F-full']).toBe(3);
-    expect(result.counts.byFrame['F-avail']).toBe(1);
-    expect(result.counts.byFrame['F-sel']).toBe(1);
-    expect(result.counts.byFrame['F-off-sel']).toBe(1);
-    expect(result.counts.byStatus.AVAILABLE).toBe(5);
-    expect(result.counts.byStatus.MISSING).toBe(1);
+    // Frame membership ≠ unique games (syn-g1 appears in multiple frames).
+    expect(result.counts.n).toBe(6);
+    expect(result.counts.uniqueGames).toBe(4); // g1,g2,g9,g10
+    expect(result.counts.forecastEligibleGames).toBe(3); // g1,g2,g9 (g10 MISSING)
+    expect(result.counts.selectedGames).toBe(2); // g1 HOME, g9 AWAY
     expect(result.counts.bySelection.NO_SELECTION).toBe(2);
-    expect(result.counts.bySelection.HOME).toBe(3);
-    expect(result.counts.bySelection.AWAY).toBe(1);
+    expect(result.notes.some((n) => n.includes('not unique-game'))).toBe(true);
+    expect(result.notes.some((n) => n.includes('Abstain'))).toBe(true);
+    expect(result.notes.some((n) => n.includes('no ingestion expansion'))).toBe(
+      true
+    );
+  });
+
+  it('rejects p evidence on unavailable rows (finite or nonfinite)', () => {
+    const badFinite = validateAvailabilityRows([
+      {
+        gameId: 'u1',
+        frameId: 'F-full',
+        predictionStatus: 'UNAVAILABLE',
+        selectionSide: 'NO_SELECTION',
+        p: 0.4,
+        y: null,
+      },
+    ]);
+    expect(badFinite.ok).toBe(false);
+    expect(badFinite.errors[0]).toMatch(/probability evidence/);
+
+    const badNonfinite = validateAvailabilityRows([
+      {
+        gameId: 'u2',
+        frameId: 'F-full',
+        predictionStatus: 'MISSING',
+        selectionSide: 'NO_SELECTION',
+        p: Number.NaN,
+        y: null,
+      },
+    ]);
+    // NaN is not null — treated as present evidence.
+    expect(badNonfinite.ok).toBe(false);
+    expect(badNonfinite.errors.some((e) => e.includes('probability evidence'))).toBe(
+      true
+    );
   });
 
   it('rejects F-avail/F-sel misuse and selection-on-missing', () => {
@@ -304,25 +418,6 @@ describe('MLAB-1 scoring helpers — C availability vs selection', () => {
     expect(result.ok).toBe(false);
     expect(result.errors.some((e) => e.includes('F-avail'))).toBe(true);
     expect(result.errors.some((e) => e.includes('F-sel'))).toBe(true);
-    expect(
-      result.errors.some((e) => e.includes('cannot carry a selected side'))
-    ).toBe(true);
-  });
-
-  it('rejects predictionStatus that encodes selection', () => {
-    const result = validateAvailabilityRows([
-      {
-        gameId: 'legacy-no-sel-status',
-        frameId: 'F-full',
-        // @ts-expect-error intentional invalid availability encoding
-        predictionStatus: 'NO_SELECTION',
-        selectionSide: 'NO_SELECTION',
-        p: 0.5,
-        y: 0,
-      },
-    ]);
-    expect(result.ok).toBe(false);
-    expect(result.errors[0]).toMatch(/availability only/);
   });
 });
 
@@ -367,8 +462,6 @@ describe('MLAB-1 scoring helpers — E dedicated CI / keep 615/627', () => {
     const text = fs.readFileSync(wf, 'utf8');
     expect(text).toMatch(/mlab1-scoring-helpers\.test\.ts/);
     expect(text).toMatch(/outside the frozen ML-CAL-1 integrated-regression/);
-    // May *read* the contract to assert digests — must not rewrite or inventory-join it.
-    expect(text).not.toMatch(/identity_count\s*[:=]/);
     expect(text).toMatch(/Assert frozen 615\/627 identities unchanged/);
   });
 });

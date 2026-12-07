@@ -5,7 +5,7 @@
   "notes": [
     "Synthetic only — not production evidence; not portable liveAccepted.",
     "Hand-checkable Brier/log-loss anchors for draft helper tests.",
-    "CONDITIONAL ACCEPT A–E: unit-interval before clamp; American |odds|>=100; availability≠selection; paired IDs."
+    "CONDITIONAL ACCEPT A–E follow-up: strict open clamp; unique gameId paired; bin validation; availability denominators."
   ],
   "probabilityOutcomes": [
     { "gameId": "syn-g1", "p": 0.7, "y": 1 },
