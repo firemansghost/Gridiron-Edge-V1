@@ -1,0 +1,54 @@
+{
+  "capability": "cfbd_provider_orientation_reconciliation_v1",
+  "version": 1,
+  "authority": "version_controlled_incident_mapping",
+  "productionAuthorization": "incident_only",
+  "description": "Explicit authorized mappings from a CFBD provider event's current home/away orientation onto a preserved canonical Game id/orientation. Not a general unordered-pair matcher. Initial production authorization is the listed incident entries only.",
+  "incidentAuthorization": {
+    "id": "w14-2026-indiana-ucla-b1g-championship-orientation-flip",
+    "acceptedBy": "Bobby",
+    "acceptedOption": 2,
+    "acceptedAtAmericaChicago": "2026-12-07",
+    "conditionalAcceptAtAmericaChicago": "2026-12-07",
+    "canonicalGameId": "2026-wk14-indiana-ucla",
+    "canonicalAwayTeamId": "indiana",
+    "canonicalHomeTeamId": "ucla",
+    "blockedSchedulePreviewRunId": 47835436651,
+    "blockedScoresPreviewRunId": 47835716747,
+    "originalScheduleCommitRunId": 46512734096,
+    "providerEventId": 401869534
+  },
+  "entries": [
+    {
+      "id": "w14-2026-b1g-indiana-ucla-401869534",
+      "provider": "cfbd",
+      "season": 2026,
+      "week": 14,
+      "seasonType": "regular",
+      "providerEventId": 401869534,
+      "canonicalGameId": "2026-wk14-indiana-ucla",
+      "canonicalAwayTeamId": "indiana",
+      "canonicalHomeTeamId": "ucla",
+      "kickoffUtc": "2026-12-06T01:00:00.000Z",
+      "venue": "Lucas Oil Stadium",
+      "neutralSite": true,
+      "originalProviderOrientation": {
+        "homeTeamId": "ucla",
+        "awayTeamId": "indiana",
+        "evidenceRunId": 46512734096,
+        "evidenceNote": "W14 schedules COMMIT created canonical indiana-ucla with CFBD home=UCLA away=Indiana"
+      },
+      "observedFlippedProviderOrientation": {
+        "homeTeamId": "indiana",
+        "awayTeamId": "ucla",
+        "evidenceRunId": 47835436651,
+        "providerHomePoints": 31,
+        "providerAwayPoints": 21,
+        "canonicalHomeScore": 21,
+        "canonicalAwayScore": 31,
+        "evidenceNote": "Post-final CFBD flipped home/away on same event id; scores map by team identity to UCLA home 21 / Indiana away 31"
+      },
+      "notes": "Preserve prospective card/cohort/closing/MarketLine identity on 2026-wk14-indiana-ucla. UCLA official HOME bets settle on original prices/lines. Match requires neutralSite, seasonType=regular, exact venue, TZ-qualified kickoff, and exact flipped or original orientation."
+    }
+  ]
+}

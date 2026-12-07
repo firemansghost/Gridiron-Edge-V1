@@ -25,6 +25,12 @@ import {
   type NormalizedScheduleGame,
   type TeamResolutionResult,
 } from './cfbd-schedule-ingest';
+import {
+  loadOrientationReconciliationContractFromRepoRoot,
+  reconcileScheduleOrientation,
+  type OrientationApplyDiagnostic,
+  type OrientationReconciliationContract,
+} from '../../lib/cfbd-provider-orientation-reconciliation-v1';
 
 export { EXPECTED_2026_FBS_COUNT };
 export const SCHEDULE_ROLLOVER_SEASON = 2026;
@@ -112,6 +118,7 @@ export interface ScheduleRolloverPlan {
   plannedCreates: PlannedScheduleCreate[];
   plannedUpdates: PlannedScheduleUpdate[];
   normalizedGames: NormalizedScheduleGame[];
+  orientationReconciliation: OrientationApplyDiagnostic[];
   blockers: string[];
   writeSafe: boolean;
   confirmationValid: boolean;
@@ -593,6 +600,7 @@ export function planScheduleRollover(options: {
   existingGames: DbScheduleGameRow[];
   teamResolutions: Map<string, TeamResolutionResult>;
   generatedAt?: string;
+  orientationContract?: OrientationReconciliationContract;
 }): ScheduleRolloverPlan {
   const blockers: string[] = [];
   const expectedConfirmation = expectedScheduleRolloverConfirmation(
@@ -646,7 +654,7 @@ export function planScheduleRollover(options: {
     blockers.push('unresolved or ambiguous FBS team');
   }
 
-  const { games: normalized, skippedNonFbs, kickoffIssues } =
+  const { games: normalizedRaw, skippedNonFbs, kickoffIssues } =
     filterAndNormalizeProviderGames(
       options.providerGames,
       options.season,
@@ -657,6 +665,39 @@ export function planScheduleRollover(options: {
   for (const issue of kickoffIssues) {
     blockers.push(`${issue.code}: ${issue.message}`);
   }
+
+  const existingById = new Map(options.existingGames.map((g) => [g.id, g]));
+  let orientationContract = options.orientationContract;
+  if (!orientationContract) {
+    try {
+      orientationContract = loadOrientationReconciliationContractFromRepoRoot();
+    } catch (err) {
+      blockers.push(
+        `orientation reconciliation contract load failed: ${
+          err instanceof Error ? err.message : String(err)
+        }`
+      );
+      orientationContract = {
+        capability: 'cfbd_provider_orientation_reconciliation_v1',
+        version: 1,
+        authority: 'version_controlled_incident_mapping',
+        productionAuthorization: 'incident_only',
+        entries: [],
+      };
+    }
+  }
+  const orientation = reconcileScheduleOrientation({
+    contract: orientationContract,
+    season: options.season,
+    week: options.week,
+    providerGames: options.providerGames,
+    teamResolutions: options.teamResolutions,
+    normalized: normalizedRaw,
+    existingGameIds: new Set(options.existingGames.map((g) => g.id)),
+    existingById,
+  });
+  blockers.push(...orientation.blockers);
+  const normalized = orientation.normalized;
 
   const batch = validateNormalizedBatch(normalized, options.season, options.week, {
     allowEmpty: options.providerGames.length === 0,
@@ -674,7 +715,6 @@ export function planScheduleRollover(options: {
     }
   }
 
-  const existingById = new Map(options.existingGames.map((g) => [g.id, g]));
   const incomingIds = new Set(normalized.map((g) => g.id));
   const plannedCreates: PlannedScheduleCreate[] = [];
   const plannedUpdates: PlannedScheduleUpdate[] = [];
@@ -766,6 +806,7 @@ export function planScheduleRollover(options: {
     plannedCreates,
     plannedUpdates,
     normalizedGames: normalized,
+    orientationReconciliation: orientation.diagnostics,
     blockers,
     writeSafe,
     confirmationValid,

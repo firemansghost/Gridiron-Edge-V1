@@ -1,0 +1,924 @@
+/**
+ * Incident-authorized CFBD provider orientation reconciliation v1.
+ * §5: W14 Indiana–UCLA incident regressions + prove other 9 W14 plans unchanged.
+ */
+
+import * as fs from 'fs';
+import * as path from 'path';
+import {
+  ORIENTATION_RECONCILIATION_CAPABILITY,
+  ORIENTATION_RECONCILIATION_CONTRACT_RELATIVE_PATH,
+  classifyProviderOrientation,
+  findOrientationEntryForProviderGame,
+  loadOrientationReconciliationContractFromRepoRoot,
+  parseOrientationReconciliationContract,
+  projectScoreOrientation,
+  reconcileScheduleOrientation,
+  type OrientationReconciliationContract,
+} from '../lib/cfbd-provider-orientation-reconciliation-v1';
+import { buildGameId } from '../src/preseason/cfbd-schedule-ingest';
+import type {
+  CfbdProviderGame,
+  NormalizedScheduleGame,
+  TeamResolutionResult,
+} from '../src/preseason/cfbd-schedule-ingest';
+import { planScheduleRollover } from '../src/preseason/cfbd-schedule-rollover-2026';
+import { EXPECTED_2026_FBS_COUNT } from '../src/preseason/cfbd-schedule-rollover-2026';
+import {
+  executeAtomicScoreCommitWithNormalized,
+  normalizeProviderScoreGames,
+  planScoreUpdates,
+  verifyScorePostWrite,
+} from '../lib/cfbd-scores-2026';
+import type { TeamLookup, TeamRecord } from '../src/preseason/cfbd-schedule-ingest';
+
+const ROOT = path.join(__dirname, '../../..');
+const CONTRACT_PATH = path.join(
+  ROOT,
+  ORIENTATION_RECONCILIATION_CONTRACT_RELATIVE_PATH
+);
+const W14_FIXTURE_PATH = path.join(
+  __dirname,
+  'fixtures/cfbd-w14-2026-orientation-provider-rows.json'
+);
+
+const KICKOFF = '2026-12-06T01:00:00.000Z';
+const EVENT_ID = 401869534;
+const CANONICAL_ID = '2026-wk14-indiana-ucla';
+const FLIPPED_ID = '2026-wk14-ucla-indiana';
+
+const TEAM_NAME_TO_ID: Record<string, string> = {
+  Indiana: 'indiana',
+  UCLA: 'ucla',
+  Liberty: 'liberty',
+  'Jacksonville State': 'jacksonville-state',
+  'Georgia Southern': 'georgia-southern',
+  'Louisiana Tech': 'louisiana-tech',
+  'Boise State': 'boise-state',
+  'San Diego State': 'san-diego-state',
+  Utah: 'utah',
+  'Texas Tech': 'texas-tech',
+  'New Mexico': 'new-mexico',
+  'North Dakota State': 'north-dakota-state',
+  Buffalo: 'buffalo',
+  Toledo: 'toledo',
+  Miami: 'miami',
+  'Wake Forest': 'wake-forest',
+  Georgia: 'georgia',
+  Texas: 'texas',
+  UTSA: 'utsa',
+  'North Texas': 'north-texas',
+};
+
+const OTHER_NINE_CANONICAL_IDS = [
+  '2026-wk14-jacksonville-state-liberty',
+  '2026-wk14-louisiana-tech-georgia-southern',
+  '2026-wk14-san-diego-state-boise-state',
+  '2026-wk14-texas-tech-utah',
+  '2026-wk14-north-dakota-state-new-mexico',
+  '2026-wk14-toledo-buffalo',
+  '2026-wk14-wake-forest-miami',
+  '2026-wk14-texas-georgia',
+  '2026-wk14-north-texas-utsa',
+] as const;
+
+function incidentContract(): OrientationReconciliationContract {
+  return loadOrientationReconciliationContractFromRepoRoot(ROOT);
+}
+
+function resolved(name: string, id: string): TeamResolutionResult {
+  return {
+    providerName: name,
+    slugCandidate: name.toLowerCase(),
+    kind: 'exact_canonical',
+    resolvedId: id,
+  };
+}
+
+function buildFbsIds(...required: string[]): string[] {
+  const ids = [...required];
+  for (let i = 0; ids.length < EXPECTED_2026_FBS_COUNT; i++) {
+    const pad = `fbs-pad-${i}`;
+    if (!ids.includes(pad)) ids.push(pad);
+  }
+  return ids.slice(0, EXPECTED_2026_FBS_COUNT);
+}
+
+function loadW14ProviderGames(): CfbdProviderGame[] {
+  const raw = JSON.parse(fs.readFileSync(W14_FIXTURE_PATH, 'utf8')) as CfbdProviderGame[];
+  expect(raw).toHaveLength(10);
+  return raw;
+}
+
+function flippedProvider(): CfbdProviderGame {
+  return {
+    id: EVENT_ID,
+    season: 2026,
+    week: 14,
+    seasonType: 'regular',
+    homeTeam: 'Indiana',
+    awayTeam: 'UCLA',
+    homeClassification: 'fbs',
+    awayClassification: 'fbs',
+    startDate: KICKOFF,
+    venue: 'Lucas Oil Stadium',
+    neutralSite: true,
+    conferenceGame: false,
+    completed: true,
+    homePoints: 31,
+    awayPoints: 21,
+  };
+}
+
+function originalProvider(): CfbdProviderGame {
+  return {
+    ...flippedProvider(),
+    homeTeam: 'UCLA',
+    awayTeam: 'Indiana',
+    completed: false,
+    homePoints: null,
+    awayPoints: null,
+  };
+}
+
+function resolutionsFor(games: CfbdProviderGame[]): Map<string, TeamResolutionResult> {
+  const map = new Map<string, TeamResolutionResult>();
+  for (const g of games) {
+    for (const name of [g.homeTeam, g.awayTeam]) {
+      const id = TEAM_NAME_TO_ID[name];
+      if (!id) throw new Error(`missing team id mapping for ${name}`);
+      map.set(name, resolved(name, id));
+    }
+  }
+  return map;
+}
+
+function allTeamRecords(): TeamRecord[] {
+  return Object.entries(TEAM_NAME_TO_ID).map(([name, id]) => ({ id, name }));
+}
+
+function fakeLookup(teams: TeamRecord[]): TeamLookup {
+  return {
+    async findById(id: string) {
+      return teams.find((t) => t.id === id) ?? null;
+    },
+    async findByNameInsensitive(name: string) {
+      const n = name.toLowerCase();
+      return teams.filter((t) => t.name.toLowerCase() === n);
+    },
+  };
+}
+
+function venueCityByName(games: CfbdProviderGame[]): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const g of games) {
+    if (g.venue) map.set(String(g.venue).toLowerCase(), 'City');
+  }
+  map.set('lucas oil stadium', 'Indianapolis');
+  return map;
+}
+
+function existingDbFromProvider(
+  games: CfbdProviderGame[],
+  resolutions: Map<string, TeamResolutionResult>
+) {
+  return games.map((g) => {
+    const homeId = resolutions.get(g.homeTeam)!.resolvedId!;
+    const awayId = resolutions.get(g.awayTeam)!.resolvedId!;
+    // Canonical IU/UCLA is original orientation regardless of flipped provider.
+    const isIncident =
+      g.id === EVENT_ID ||
+      (homeId === 'indiana' && awayId === 'ucla') ||
+      (homeId === 'ucla' && awayId === 'indiana');
+    const canonicalHome = isIncident ? 'ucla' : homeId;
+    const canonicalAway = isIncident ? 'indiana' : awayId;
+    return {
+      id: buildGameId(2026, 14, canonicalAway, canonicalHome),
+      season: 2026,
+      week: 14,
+      homeTeamId: canonicalHome,
+      awayTeamId: canonicalAway,
+      date: new Date(String(g.startDate)),
+      venue: String(g.venue),
+      city: g.venue === 'Lucas Oil Stadium' ? 'Indianapolis' : 'City',
+      neutralSite: Boolean(g.neutralSite),
+      conferenceGame: Boolean(g.conferenceGame),
+      homeScore: null,
+      awayScore: null,
+      status: 'scheduled',
+    };
+  });
+}
+
+describe('CFBD_PROVIDER_ORIENTATION_RECONCILIATION_V1 contract', () => {
+  it('loads and validates the committed incident-only contract', () => {
+    expect(fs.existsSync(CONTRACT_PATH)).toBe(true);
+    const contract = incidentContract();
+    expect(contract.capability).toBe(ORIENTATION_RECONCILIATION_CAPABILITY);
+    expect(contract.productionAuthorization).toBe('incident_only');
+    expect(contract.entries).toHaveLength(1);
+    const e = contract.entries[0];
+    expect(e.canonicalGameId).toBe(CANONICAL_ID);
+    expect(e.providerEventId).toBe(EVENT_ID);
+    expect(e.provider).toBe('cfbd');
+    expect(e.seasonType).toBe('regular');
+    expect(e.venue).toBe('Lucas Oil Stadium');
+    expect(e.neutralSite).toBe(true);
+    expect(e.kickoffUtc).toBe(KICKOFF);
+    expect(e.observedFlippedProviderOrientation.canonicalHomeScore).toBe(21);
+    expect(e.observedFlippedProviderOrientation.canonicalAwayScore).toBe(31);
+  });
+
+  it('rejects broad, incomplete, or duplicate contracts fail-closed', () => {
+    const badAuth = parseOrientationReconciliationContract({
+      capability: ORIENTATION_RECONCILIATION_CAPABILITY,
+      version: 1,
+      productionAuthorization: 'always_on',
+      entries: [],
+    });
+    expect(badAuth.ok).toBe(false);
+
+    const missingVenue = parseOrientationReconciliationContract({
+      capability: ORIENTATION_RECONCILIATION_CAPABILITY,
+      version: 1,
+      authority: 'x',
+      productionAuthorization: 'incident_only',
+      entries: [
+        {
+          id: 'bad',
+          provider: 'cfbd',
+          season: 2026,
+          week: 14,
+          seasonType: 'regular',
+          providerEventId: EVENT_ID,
+          canonicalGameId: CANONICAL_ID,
+          canonicalAwayTeamId: 'indiana',
+          canonicalHomeTeamId: 'ucla',
+          kickoffUtc: KICKOFF,
+          neutralSite: true,
+          originalProviderOrientation: {
+            homeTeamId: 'ucla',
+            awayTeamId: 'indiana',
+          },
+          observedFlippedProviderOrientation: {
+            homeTeamId: 'indiana',
+            awayTeamId: 'ucla',
+          },
+        },
+      ],
+    });
+    expect(missingVenue.ok).toBe(false);
+
+    const tzLess = parseOrientationReconciliationContract({
+      capability: ORIENTATION_RECONCILIATION_CAPABILITY,
+      version: 1,
+      authority: 'x',
+      productionAuthorization: 'incident_only',
+      entries: [
+        {
+          id: 'bad-tz',
+          provider: 'cfbd',
+          season: 2026,
+          week: 14,
+          seasonType: 'regular',
+          providerEventId: 1,
+          canonicalGameId: '2026-wk14-a-b',
+          canonicalAwayTeamId: 'a',
+          canonicalHomeTeamId: 'b',
+          kickoffUtc: '2026-12-06T01:00:00.000',
+          venue: 'X',
+          neutralSite: true,
+          originalProviderOrientation: { homeTeamId: 'b', awayTeamId: 'a' },
+          observedFlippedProviderOrientation: {
+            homeTeamId: 'a',
+            awayTeamId: 'b',
+          },
+        },
+      ],
+    });
+    expect(tzLess.ok).toBe(false);
+  });
+});
+
+describe('orientation matching + score projection', () => {
+  it('matches flipped B1G championship and maps UCLA home 21 / Indiana away 31', () => {
+    const contract = incidentContract();
+    const entry = findOrientationEntryForProviderGame({
+      contract,
+      season: 2026,
+      week: 14,
+      providerGame: flippedProvider(),
+      providerHomeTeamId: 'indiana',
+      providerAwayTeamId: 'ucla',
+    });
+    expect(entry?.id).toBe('w14-2026-b1g-indiana-ucla-401869534');
+
+    const projected = projectScoreOrientation({
+      contract,
+      season: 2026,
+      week: 14,
+      providerGame: flippedProvider(),
+      providerHomeTeamId: 'indiana',
+      providerAwayTeamId: 'ucla',
+      providerHomePoints: 31,
+      providerAwayPoints: 21,
+    });
+    expect(projected.kind).toBe('projected');
+    if (projected.kind !== 'projected') return;
+    expect(projected.projection.gameId).toBe(CANONICAL_ID);
+    expect(projected.projection.homeTeamId).toBe('ucla');
+    expect(projected.projection.awayTeamId).toBe('indiana');
+    expect(projected.projection.homePoints).toBe(21);
+    expect(projected.projection.awayPoints).toBe(31);
+    expect(projected.projection.rawProviderHomePoints).toBe(31);
+    expect(projected.projection.rawProviderAwayPoints).toBe(21);
+    expect(projected.projection.diagnostic.applied).toBe(true);
+  });
+
+  it('fail-closes on missing/inconsistent evidence instead of ordinary match', () => {
+    const contract = incidentContract();
+    const cases: Array<{ label: string; game: CfbdProviderGame }> = [
+      { label: 'missing event id', game: { ...flippedProvider(), id: undefined } },
+      {
+        label: 'wrong kickoff',
+        game: { ...flippedProvider(), startDate: '2026-12-06T02:00:00.000Z' },
+      },
+      {
+        label: 'wrong venue',
+        game: { ...flippedProvider(), venue: 'Other Stadium' },
+      },
+      {
+        label: 'missing neutralSite',
+        game: { ...flippedProvider(), neutralSite: undefined },
+      },
+      {
+        label: 'neutralSite false',
+        game: { ...flippedProvider(), neutralSite: false },
+      },
+      {
+        label: 'wrong seasonType',
+        game: { ...flippedProvider(), seasonType: 'postseason' },
+      },
+      {
+        label: 'timezone-less kickoff',
+        game: { ...flippedProvider(), startDate: '2026-12-06T01:00:00.000' },
+      },
+    ];
+    for (const c of cases) {
+      const classified = classifyProviderOrientation({
+        contract,
+        season: 2026,
+        week: 14,
+        providerGame: c.game,
+        providerHomeTeamId: 'indiana',
+        providerAwayTeamId: 'ucla',
+      });
+      expect(classified.kind).toBe('blocked');
+    }
+  });
+
+  it('is a no-op diagnostic when provider already matches canonical orientation', () => {
+    const projected = projectScoreOrientation({
+      contract: incidentContract(),
+      season: 2026,
+      week: 14,
+      providerGame: originalProvider(),
+      providerHomeTeamId: 'ucla',
+      providerAwayTeamId: 'indiana',
+      providerHomePoints: null,
+      providerAwayPoints: null,
+    });
+    expect(projected.kind).toBe('projected');
+    if (projected.kind !== 'projected') return;
+    expect(projected.projection.diagnostic.applied).toBe(false);
+    expect(projected.projection.gameId).toBe(CANONICAL_ID);
+  });
+});
+
+describe('schedule planner incident reconcile', () => {
+  it('writeSafe no-op: flipped provider maps to existing canonical id without creates/updates/db-only', () => {
+    expect(FLIPPED_ID).toBe(buildGameId(2026, 14, 'ucla', 'indiana'));
+
+    const plan = planScheduleRollover({
+      season: 2026,
+      week: 14,
+      mode: 'PREVIEW',
+      confirmation: '',
+      providerGames: [flippedProvider()],
+      venueCityByName: new Map([['lucas oil stadium', 'Indianapolis']]),
+      providerHttpStatus: 200,
+      providerVenueHttpStatus: 200,
+      providerCalls: 2,
+      fbsTeamIds: buildFbsIds('indiana', 'ucla'),
+      existingGames: [
+        {
+          id: CANONICAL_ID,
+          season: 2026,
+          week: 14,
+          homeTeamId: 'ucla',
+          awayTeamId: 'indiana',
+          date: new Date(KICKOFF),
+          venue: 'Lucas Oil Stadium',
+          city: 'Indianapolis',
+          neutralSite: true,
+          conferenceGame: false,
+          homeScore: null,
+          awayScore: null,
+          status: 'scheduled',
+        },
+      ],
+      teamResolutions: resolutionsFor([flippedProvider()]),
+      orientationContract: incidentContract(),
+      generatedAt: '2026-12-07T00:00:00.000Z',
+    });
+
+    expect(plan.blockers).toEqual([]);
+    expect(plan.writeSafe).toBe(true);
+    expect(plan.proposedCreates).toBe(0);
+    expect(plan.proposedMetadataUpdates).toBe(0);
+    expect(plan.dbOnlyRowCount).toBe(0);
+    expect(plan.unchangedIds).toEqual([CANONICAL_ID]);
+    expect(plan.orientationReconciliation).toHaveLength(1);
+    expect(plan.orientationReconciliation[0].applied).toBe(true);
+    expect(plan.orientationReconciliation[0].providerBuiltGameId).toBe(FLIPPED_ID);
+    expect(plan.normalizedGames[0].id).toBe(CANONICAL_ID);
+    expect(plan.normalizedGames[0].homeTeamId).toBe('ucla');
+    expect(plan.normalizedGames[0].awayTeamId).toBe('indiana');
+    expect(plan.normalizedGames[0].providerHomeName).toBe('Indiana');
+    expect(plan.normalizedGames[0].providerAwayName).toBe('UCLA');
+  });
+
+  it('fails closed if mapping hits but canonical DB row is missing', () => {
+    const normalized: NormalizedScheduleGame[] = [
+      {
+        id: FLIPPED_ID,
+        season: 2026,
+        week: 14,
+        homeTeamId: 'indiana',
+        awayTeamId: 'ucla',
+        date: new Date(KICKOFF),
+        rawKickoff: KICKOFF,
+        providerWeek: 14,
+        venue: 'Lucas Oil Stadium',
+        city: 'Indianapolis',
+        neutralSite: true,
+        conferenceGame: false,
+        providerHomeName: 'Indiana',
+        providerAwayName: 'UCLA',
+      },
+    ];
+    const result = reconcileScheduleOrientation({
+      contract: incidentContract(),
+      season: 2026,
+      week: 14,
+      providerGames: [flippedProvider()],
+      teamResolutions: resolutionsFor([flippedProvider()]),
+      normalized,
+      existingGameIds: new Set(),
+      existingById: new Map(),
+    });
+    expect(result.blockers.some((b) => /requires existing canonical/.test(b))).toBe(
+      true
+    );
+  });
+
+  it('fails closed when existing canonical kickoff/venue/neutralSite drift', () => {
+    const plan = planScheduleRollover({
+      season: 2026,
+      week: 14,
+      mode: 'PREVIEW',
+      confirmation: '',
+      providerGames: [flippedProvider()],
+      venueCityByName: new Map([['lucas oil stadium', 'Indianapolis']]),
+      providerHttpStatus: 200,
+      providerVenueHttpStatus: 200,
+      providerCalls: 2,
+      fbsTeamIds: buildFbsIds('indiana', 'ucla'),
+      existingGames: [
+        {
+          id: CANONICAL_ID,
+          season: 2026,
+          week: 14,
+          homeTeamId: 'ucla',
+          awayTeamId: 'indiana',
+          date: new Date('2026-12-06T02:00:00.000Z'),
+          venue: 'Wrong Venue',
+          city: 'Indianapolis',
+          neutralSite: false,
+          conferenceGame: false,
+          homeScore: null,
+          awayScore: null,
+          status: 'scheduled',
+        },
+      ],
+      teamResolutions: resolutionsFor([flippedProvider()]),
+      orientationContract: incidentContract(),
+      generatedAt: '2026-12-07T00:00:00.000Z',
+    });
+    expect(plan.writeSafe).toBe(false);
+    expect(plan.blockers.some((b) => /Game\.date|Game\.venue|Game\.neutralSite/.test(b))).toBe(
+      true
+    );
+  });
+});
+
+describe('scores planner incident reconcile', () => {
+  it('plans update_to_final with canonical home=21 away=31 and raw provider audit 31/21', async () => {
+    const normalized = await normalizeProviderScoreGames({
+      season: 2026,
+      week: 14,
+      providerGames: [flippedProvider()],
+      teamLookup: fakeLookup(allTeamRecords()),
+      aliases: new Map(),
+      orientationContract: incidentContract(),
+    });
+    expect(normalized.blockers).toEqual([]);
+    expect(normalized.normalized).toHaveLength(1);
+    expect(normalized.normalized[0].gameId).toBe(CANONICAL_ID);
+    expect(normalized.normalized[0].homeTeamId).toBe('ucla');
+    expect(normalized.normalized[0].awayTeamId).toBe('indiana');
+    expect(normalized.normalized[0].homePoints).toBe(21);
+    expect(normalized.normalized[0].awayPoints).toBe(31);
+    expect(normalized.normalized[0].rawProviderHomePoints).toBe(31);
+    expect(normalized.normalized[0].rawProviderAwayPoints).toBe(21);
+
+    const plan = planScoreUpdates({
+      season: 2026,
+      week: 14,
+      mode: 'PREVIEW',
+      confirmation: '',
+      normalized: normalized.normalized,
+      dbGames: [
+        {
+          id: CANONICAL_ID,
+          season: 2026,
+          week: 14,
+          homeTeamId: 'ucla',
+          awayTeamId: 'indiana',
+          status: 'scheduled',
+          homeScore: null,
+          awayScore: null,
+        },
+      ],
+      providerRows: 1,
+      providerHttpStatus: 200,
+      providerCalls: 1,
+      unresolvedTeams: 0,
+      duplicateGames: 0,
+    });
+
+    expect(plan.writeSafe).toBe(true);
+    expect(plan.counts.missingDbGames).toBe(0);
+    expect(plan.counts.dbOnlyGames).toBe(0);
+    expect(plan.counts.plannedUpdates).toBe(1);
+    expect(plan.plannedMutations[0]).toEqual({
+      gameId: CANONICAL_ID,
+      homeScore: 21,
+      awayScore: 31,
+      status: 'final',
+    });
+    expect(plan.games[0].providerHomeScore).toBe(31);
+    expect(plan.games[0].providerAwayScore).toBe(21);
+    expect(plan.games[0].plannedHomeScore).toBe(21);
+    expect(plan.games[0].plannedAwayScore).toBe(31);
+    expect(plan.counts.orientationReconciled).toBe(1);
+  });
+
+  it('blocks ordinary flipped ingestion when mapping evidence is incomplete', async () => {
+    const normalized = await normalizeProviderScoreGames({
+      season: 2026,
+      week: 14,
+      providerGames: [{ ...flippedProvider(), venue: 'Other Stadium' }],
+      teamLookup: fakeLookup(allTeamRecords()),
+      aliases: new Map(),
+      orientationContract: incidentContract(),
+    });
+    expect(normalized.blockers.length).toBeGreaterThan(0);
+    expect(normalized.normalized.find((g) => g.gameId === FLIPPED_ID)).toBeUndefined();
+    expect(normalized.normalized.find((g) => g.gameId === CANONICAL_ID)).toBeUndefined();
+  });
+
+  it('txn + post-write identity checks reject flipped id / double transpose', async () => {
+    const normalized = await normalizeProviderScoreGames({
+      season: 2026,
+      week: 14,
+      providerGames: [flippedProvider()],
+      teamLookup: fakeLookup(allTeamRecords()),
+      aliases: new Map(),
+      orientationContract: incidentContract(),
+    });
+    const plan = planScoreUpdates({
+      season: 2026,
+      week: 14,
+      mode: 'COMMIT',
+      confirmation: 'WRITE_2026_WEEK_14_SCORES',
+      normalized: normalized.normalized,
+      dbGames: [
+        {
+          id: CANONICAL_ID,
+          season: 2026,
+          week: 14,
+          homeTeamId: 'ucla',
+          awayTeamId: 'indiana',
+          status: 'scheduled',
+          homeScore: null,
+          awayScore: null,
+        },
+      ],
+      providerRows: 1,
+      providerHttpStatus: 200,
+      providerCalls: 1,
+      unresolvedTeams: 0,
+      duplicateGames: 0,
+    });
+    expect(plan.writeSafe).toBe(true);
+
+    const written: Array<{
+      gameId: string;
+      homeScore: number;
+      awayScore: number;
+      status: 'final';
+    }> = [];
+    const result = await executeAtomicScoreCommitWithNormalized({
+      plan,
+      normalized: normalized.normalized,
+      reReadDbGames: async () => [
+        {
+          id: CANONICAL_ID,
+          season: 2026,
+          week: 14,
+          homeTeamId: 'ucla',
+          awayTeamId: 'indiana',
+          status: 'scheduled',
+          homeScore: null,
+          awayScore: null,
+        },
+      ],
+      updateGameScores: async (row) => {
+        written.push(row);
+      },
+    });
+    expect(result.updateCount).toBe(1);
+    expect(written[0]).toEqual({
+      gameId: CANONICAL_ID,
+      homeScore: 21,
+      awayScore: 31,
+      status: 'final',
+    });
+
+    const verification = verifyScorePostWrite({
+      normalized: normalized.normalized,
+      dbGamesBefore: [
+        {
+          id: CANONICAL_ID,
+          season: 2026,
+          week: 14,
+          homeTeamId: 'ucla',
+          awayTeamId: 'indiana',
+          status: 'scheduled',
+          homeScore: null,
+          awayScore: null,
+        },
+      ],
+      dbGamesAfter: [
+        {
+          id: CANONICAL_ID,
+          season: 2026,
+          week: 14,
+          homeTeamId: 'ucla',
+          awayTeamId: 'indiana',
+          status: 'final',
+          homeScore: 21,
+          awayScore: 31,
+        },
+      ],
+    });
+    expect(verification.ok).toBe(true);
+
+    const badPost = verifyScorePostWrite({
+      normalized: normalized.normalized,
+      dbGamesBefore: [
+        {
+          id: CANONICAL_ID,
+          season: 2026,
+          week: 14,
+          homeTeamId: 'ucla',
+          awayTeamId: 'indiana',
+          status: 'scheduled',
+          homeScore: null,
+          awayScore: null,
+        },
+      ],
+      dbGamesAfter: [
+        {
+          id: CANONICAL_ID,
+          season: 2026,
+          week: 14,
+          homeTeamId: 'ucla',
+          awayTeamId: 'indiana',
+          status: 'final',
+          homeScore: 31,
+          awayScore: 21,
+        },
+      ],
+    });
+    expect(badPost.ok).toBe(false);
+    expect(badPost.reasons.some((r) => /double-transpose|score mismatch/.test(r))).toBe(
+      true
+    );
+  });
+
+  it('idempotent already_final_same after canonical scores landed', async () => {
+    const normalized = await normalizeProviderScoreGames({
+      season: 2026,
+      week: 14,
+      providerGames: [flippedProvider()],
+      teamLookup: fakeLookup(allTeamRecords()),
+      aliases: new Map(),
+      orientationContract: incidentContract(),
+    });
+    const plan = planScoreUpdates({
+      season: 2026,
+      week: 14,
+      mode: 'PREVIEW',
+      confirmation: '',
+      normalized: normalized.normalized,
+      dbGames: [
+        {
+          id: CANONICAL_ID,
+          season: 2026,
+          week: 14,
+          homeTeamId: 'ucla',
+          awayTeamId: 'indiana',
+          status: 'final',
+          homeScore: 21,
+          awayScore: 31,
+        },
+      ],
+      providerRows: 1,
+      providerHttpStatus: 200,
+      providerCalls: 1,
+      unresolvedTeams: 0,
+      duplicateGames: 0,
+    });
+    expect(plan.writeSafe).toBe(true);
+    expect(plan.counts.plannedUpdates).toBe(0);
+    expect(plan.games[0].action).toBe('already_final_same');
+  });
+});
+
+describe('§5 W14 full-slate regressions (incident + other 9 unchanged)', () => {
+  it('schedules: remaps IU/UCLA only; other 9 remain unchanged no-ops', () => {
+    const providerGames = loadW14ProviderGames();
+    const teamResolutions = resolutionsFor(providerGames);
+    const existingGames = existingDbFromProvider(providerGames, teamResolutions);
+    const fbsIds = buildFbsIds(
+      ...Array.from(new Set(Object.values(TEAM_NAME_TO_ID)))
+    );
+
+    const emptyContract: OrientationReconciliationContract = {
+      capability: ORIENTATION_RECONCILIATION_CAPABILITY,
+      version: 1,
+      authority: 'version_controlled_incident_mapping',
+      productionAuthorization: 'incident_only',
+      entries: [],
+    };
+
+    const baseline = planScheduleRollover({
+      season: 2026,
+      week: 14,
+      mode: 'PREVIEW',
+      confirmation: '',
+      providerGames,
+      venueCityByName: venueCityByName(providerGames),
+      providerHttpStatus: 200,
+      providerVenueHttpStatus: 200,
+      providerCalls: 2,
+      fbsTeamIds: fbsIds,
+      existingGames,
+      teamResolutions,
+      orientationContract: emptyContract,
+      generatedAt: '2026-12-07T00:00:00.000Z',
+    });
+    // Without contract: flip invents create + db-only blocker.
+    expect(baseline.writeSafe).toBe(false);
+    expect(baseline.plannedCreateIds).toContain(FLIPPED_ID);
+    expect(baseline.dbOnlyIds).toContain(CANONICAL_ID);
+
+    const reconciled = planScheduleRollover({
+      season: 2026,
+      week: 14,
+      mode: 'PREVIEW',
+      confirmation: '',
+      providerGames,
+      venueCityByName: venueCityByName(providerGames),
+      providerHttpStatus: 200,
+      providerVenueHttpStatus: 200,
+      providerCalls: 2,
+      fbsTeamIds: fbsIds,
+      existingGames,
+      teamResolutions,
+      orientationContract: incidentContract(),
+      generatedAt: '2026-12-07T00:00:00.000Z',
+    });
+
+    expect(reconciled.blockers).toEqual([]);
+    expect(reconciled.writeSafe).toBe(true);
+    expect(reconciled.proposedCreates).toBe(0);
+    expect(reconciled.proposedMetadataUpdates).toBe(0);
+    expect(reconciled.dbOnlyRowCount).toBe(0);
+    expect(reconciled.plannedCreateIds).toEqual([]);
+    expect(new Set(reconciled.unchangedIds)).toEqual(
+      new Set([...OTHER_NINE_CANONICAL_IDS, CANONICAL_ID])
+    );
+    expect(reconciled.orientationReconciliation).toHaveLength(1);
+    expect(reconciled.orientationReconciliation[0].canonicalGameId).toBe(
+      CANONICAL_ID
+    );
+    expect(reconciled.orientationReconciliation[0].applied).toBe(true);
+
+    for (const id of OTHER_NINE_CANONICAL_IDS) {
+      expect(baseline.unchangedIds).toContain(id);
+      expect(reconciled.unchangedIds).toContain(id);
+      expect(baseline.plannedCreateIds).not.toContain(id);
+      expect(baseline.plannedUpdateIds).not.toContain(id);
+      expect(reconciled.plannedCreateIds).not.toContain(id);
+      expect(reconciled.plannedUpdateIds).not.toContain(id);
+    }
+  });
+
+  it('scores: remaps IU/UCLA to 21/31; other 9 planned scores unchanged vs provider slots', async () => {
+    const providerGames = loadW14ProviderGames();
+    const teams = allTeamRecords();
+    const teamResolutions = resolutionsFor(providerGames);
+    const existingGames = existingDbFromProvider(providerGames, teamResolutions);
+
+    const normalized = await normalizeProviderScoreGames({
+      season: 2026,
+      week: 14,
+      providerGames,
+      teamLookup: fakeLookup(teams),
+      aliases: new Map(),
+      orientationContract: incidentContract(),
+    });
+    expect(normalized.blockers).toEqual([]);
+    expect(normalized.normalized).toHaveLength(10);
+    expect(normalized.normalized.find((g) => g.gameId === FLIPPED_ID)).toBeUndefined();
+
+    const incident = normalized.normalized.find((g) => g.gameId === CANONICAL_ID)!;
+    expect(incident.homePoints).toBe(21);
+    expect(incident.awayPoints).toBe(31);
+    expect(incident.rawProviderHomePoints).toBe(31);
+    expect(incident.rawProviderAwayPoints).toBe(21);
+
+    const dbGames = existingGames.map((g) => ({
+      id: g.id,
+      season: g.season,
+      week: g.week,
+      homeTeamId: g.homeTeamId,
+      awayTeamId: g.awayTeamId,
+      status: 'scheduled' as const,
+      homeScore: null,
+      awayScore: null,
+    }));
+
+    const plan = planScoreUpdates({
+      season: 2026,
+      week: 14,
+      mode: 'PREVIEW',
+      confirmation: '',
+      normalized: normalized.normalized,
+      dbGames,
+      providerRows: providerGames.length,
+      providerHttpStatus: 200,
+      providerCalls: 1,
+      unresolvedTeams: 0,
+      duplicateGames: 0,
+    });
+
+    expect(plan.writeSafe).toBe(true);
+    expect(plan.counts.plannedUpdates).toBe(10);
+    expect(plan.plannedMutations.find((m) => m.gameId === CANONICAL_ID)).toEqual({
+      gameId: CANONICAL_ID,
+      homeScore: 21,
+      awayScore: 31,
+      status: 'final',
+    });
+    expect(plan.plannedMutations.find((m) => m.gameId === FLIPPED_ID)).toBeUndefined();
+
+    for (const g of providerGames) {
+      if (g.id === EVENT_ID) continue;
+      const homeId = TEAM_NAME_TO_ID[g.homeTeam];
+      const awayId = TEAM_NAME_TO_ID[g.awayTeam];
+      const gameId = buildGameId(2026, 14, awayId, homeId);
+      expect(OTHER_NINE_CANONICAL_IDS).toContain(gameId as (typeof OTHER_NINE_CANONICAL_IDS)[number]);
+      const mutation = plan.plannedMutations.find((m) => m.gameId === gameId);
+      expect(mutation).toEqual({
+        gameId,
+        homeScore: g.homePoints,
+        awayScore: g.awayPoints,
+        status: 'final',
+      });
+    }
+  });
+});
