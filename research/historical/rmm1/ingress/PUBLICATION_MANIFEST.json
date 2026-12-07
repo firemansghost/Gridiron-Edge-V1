@@ -1,0 +1,159 @@
+{
+  "version": "RMM1_FITFREE_INGRESS_SYNTHETIC_PUBLICATION",
+  "baseMain": "71b619fe6622b9eb794f9ce6d3e3f892a63ee89f",
+  "historicalExecutionAllowed": false,
+  "realRawProcessingAllowed": false,
+  "targetsAllowed": false,
+  "estimatorFitsAllowed": false,
+  "ingressSources": {
+    "lease": {
+      "path": "scripts/research/rmm1/ingress/lease.py",
+      "bytes": 7606,
+      "sha256": "9e7937db0ee596b46c6e85bc12dbcab64513b4021aa4abf7910c9c44b700a252"
+    },
+    "authenticated_buffer": {
+      "path": "scripts/research/rmm1/ingress/authenticated_buffer.py",
+      "bytes": 3968,
+      "sha256": "3ca5dea7e03ce92cf2a53bbb37affd8ef9cbbfecf5e2334f1b270e2c494ca259"
+    },
+    "fitfree_ingress": {
+      "path": "scripts/research/rmm1/ingress/fitfree_ingress.py",
+      "bytes": 11596,
+      "sha256": "1bcfb98c9b59f275c0236b40135757b8275aec1413d085ecbb7749e845a5a7ee"
+    },
+    "test_fitfree_ingress": {
+      "path": "scripts/research/rmm1/ingress/test_fitfree_ingress.py",
+      "bytes": 14649,
+      "sha256": "2f25f42a05fa7c38e10aa66287e97b598ab6dc161b645115702adfcd2bb73d12"
+    }
+  },
+  "supportSources": {
+    "rmm1_builder": {
+      "path": "scripts/research/rmm1/rmm1_builder.py",
+      "bytes": 23747,
+      "sha256": "80e415d38b2e5caf519e3a74a2c6327437d0e975a40fe3ce5c1aa24d09d85a68"
+    },
+    "synthetic_fixtures": {
+      "path": "scripts/research/rmm1/synthetic_fixtures.py",
+      "bytes": 4075,
+      "sha256": "751a05b9010c474e1026d4e2a3c36514135244db71782ba6295991573708deba"
+    },
+    "fold_kernel": {
+      "path": "scripts/research/rmm1/folds/fold_kernel.py",
+      "bytes": 17890,
+      "sha256": "b5ffa929d5d2b7aecd9516119ba43984044431dbf6acefe2b9b23789fb81826a"
+    },
+    "artificial_inputs": {
+      "path": "scripts/research/rmm1/folds/artificial_inputs.py",
+      "bytes": 1936,
+      "sha256": "4189965f0c67824d1c6fdeffcd6d9589e88f4547ce8aae4222ed30cd56832713"
+    }
+  },
+  "members": [
+    {
+      "path": ".github/workflows/check-rmm1-fitfree-ingress.yml",
+      "bytes": 1149,
+      "sha256": "1c35422a63a2699b87f91cb44fed2abc8cc562cf18732fe4d1cf83ea45e194a8"
+    },
+    {
+      "path": "research/historical/rmm1/folds/INDEPENDENT_IMPLEMENTATION_ACCEPTANCE.json",
+      "bytes": 996,
+      "sha256": "9d7416eaf34bbb6e190033f902ef969406ef5eba513f04feccabf5caa0f937b5"
+    },
+    {
+      "path": "research/historical/rmm1/folds/PUBLICATION_MANIFEST.json",
+      "bytes": 4421,
+      "sha256": "1beac6ccdccb604068ca9d450fd98aede68790f5ce74d463374bd953af49509e"
+    },
+    {
+      "path": "research/historical/rmm1/freeze/ADOPTION_RECORD.md",
+      "bytes": 6232,
+      "sha256": "4167ce0faa5afccfad32cde63a31f3b82e23acca263f03363cd2b2d564dc7a4e"
+    },
+    {
+      "path": "research/historical/rmm1/freeze/FREEZE_MANIFEST.json",
+      "bytes": 1496,
+      "sha256": "69468a97539bcc97e60af0287d0732aa67139e41b964f00c8c764daeda2e27e1"
+    },
+    {
+      "path": "research/historical/rmm1/freeze/FROZEN_CONTRACT.json",
+      "bytes": 1811,
+      "sha256": "09159fd46bb49fb6f063cf0ecaa123cac893d730da00ac0e93ed3aeae4a6ba60"
+    },
+    {
+      "path": "research/historical/rmm1/freeze/INDEPENDENT_FREEZE_ACCEPTANCE.md",
+      "bytes": 4842,
+      "sha256": "0622ad868b4be04cef3c5cc7ee4a5d41e7baaef67d9fe4cf465e3e7ac3d2465b"
+    },
+    {
+      "path": "research/historical/rmm1/freeze/SOURCE_SPECIFICATION.md",
+      "bytes": 27586,
+      "sha256": "850a7371f1bb202d08fedaaa66569fd436c7dcee54b5726af600f6a0f559d7a0"
+    },
+    {
+      "path": "research/historical/rmm1/ingress/IMPLEMENTATION_BOUNDARY.md",
+      "bytes": 1498,
+      "sha256": "68ab5689b2c71ea1a920b1653d88641bcf9c0fbe8535db4ecd92dbe1747488ff"
+    },
+    {
+      "path": "research/historical/rmm1/ingress/PROPOSED_REAL_IO_AND_LEASE.json",
+      "bytes": 3100,
+      "sha256": "9d1cca43fb6151b867f3ba49e4de8fc745f4f13f770dd90a80141ee55d1792d1"
+    },
+    {
+      "path": "research/historical/rmm1/ingress/README.md",
+      "bytes": 1498,
+      "sha256": "fb8a9fec1f088d0ecbb9715be0240f081855941e64a69288eb84bde8b9ca35fd"
+    },
+    {
+      "path": "research/historical/rmm1/ingress/SYNTHETIC_SCOPE.json",
+      "bytes": 921,
+      "sha256": "ac2e8d040b5420ec622f54698221688fb27ba7e7d151012cc672eb7e9e7f377a"
+    },
+    {
+      "path": "scripts/research/rmm1/folds/artificial_inputs.py",
+      "bytes": 1936,
+      "sha256": "4189965f0c67824d1c6fdeffcd6d9589e88f4547ce8aae4222ed30cd56832713"
+    },
+    {
+      "path": "scripts/research/rmm1/folds/fold_kernel.py",
+      "bytes": 17890,
+      "sha256": "b5ffa929d5d2b7aecd9516119ba43984044431dbf6acefe2b9b23789fb81826a"
+    },
+    {
+      "path": "scripts/research/rmm1/ingress/authenticated_buffer.py",
+      "bytes": 3968,
+      "sha256": "3ca5dea7e03ce92cf2a53bbb37affd8ef9cbbfecf5e2334f1b270e2c494ca259"
+    },
+    {
+      "path": "scripts/research/rmm1/ingress/fitfree_ingress.py",
+      "bytes": 11596,
+      "sha256": "1bcfb98c9b59f275c0236b40135757b8275aec1413d085ecbb7749e845a5a7ee"
+    },
+    {
+      "path": "scripts/research/rmm1/ingress/lease.py",
+      "bytes": 7606,
+      "sha256": "9e7937db0ee596b46c6e85bc12dbcab64513b4021aa4abf7910c9c44b700a252"
+    },
+    {
+      "path": "scripts/research/rmm1/ingress/run_synthetic_ingress.py",
+      "bytes": 11622,
+      "sha256": "2ce5cb192d297fd02607bc9b2563dd04affe97d9e96c3247ca3bb85bec8db4bd"
+    },
+    {
+      "path": "scripts/research/rmm1/ingress/test_fitfree_ingress.py",
+      "bytes": 14649,
+      "sha256": "2f25f42a05fa7c38e10aa66287e97b598ab6dc161b645115702adfcd2bb73d12"
+    },
+    {
+      "path": "scripts/research/rmm1/rmm1_builder.py",
+      "bytes": 23747,
+      "sha256": "80e415d38b2e5caf519e3a74a2c6327437d0e975a40fe3ce5c1aa24d09d85a68"
+    },
+    {
+      "path": "scripts/research/rmm1/synthetic_fixtures.py",
+      "bytes": 4075,
+      "sha256": "751a05b9010c474e1026d4e2a3c36514135244db71782ba6295991573708deba"
+    }
+  ]
+}

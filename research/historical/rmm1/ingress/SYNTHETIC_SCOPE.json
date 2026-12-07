@@ -1,0 +1,24 @@
+{
+  "status": "SYNTHETIC_FIT_FREE_INGRESS_QUALIFICATION_ONLY",
+  "realRawProcessingAllowed": false,
+  "separateCoordinatorAcceptRequiredForReal": true,
+  "targetsAllowed": false,
+  "estimatorFitsAllowed": false,
+  "sealed2025Read": false,
+  "networkAllowed": false,
+  "archiveReopenAllowed": false,
+  "kernelSha256": "b5ffa929d5d2b7aecd9516119ba43984044431dbf6acefe2b9b23789fb81826a",
+  "acceptedRawSha256": "8abe972f6213f64474cf4a9eec7562c4a2a0167307fc5ce637f0cc4766910598",
+  "acceptedRawBytes": 19168570,
+  "freezeSourceSha256": "850a7371f1bb202d08fedaaa66569fd436c7dcee54b5726af600f6a0f559d7a0",
+  "freezeAdoptionSha256": "4167ce0faa5afccfad32cde63a31f3b82e23acca263f03363cd2b2d564dc7a4e",
+  "researchFitBudgetRemaining": 66,
+  "syntheticFitBudgetRemaining": 4,
+  "matrixWidths": {
+    "F14": 141,
+    "F10": 101,
+    "B2": 11
+  },
+  "predictionCoverage": "NOT_RUN",
+  "hfaFallbackNumericFabricationAllowed": false
+}
