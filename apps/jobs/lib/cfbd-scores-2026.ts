@@ -19,8 +19,10 @@ import {
 import {
   loadOrientationReconciliationContractFromRepoRoot,
   projectScoreOrientation,
+  validateExistingCanonicalGame,
   type OrientationApplyDiagnostic,
   type OrientationReconciliationContract,
+  type OrientationReconciliationEntry,
 } from './cfbd-provider-orientation-reconciliation-v1';
 
 export const SCORES_SEASON = 2026;
@@ -67,6 +69,10 @@ export interface DbScoreGameRow {
   status: string;
   homeScore: number | null;
   awayScore: number | null;
+  /** Required for incident orientation canonical metadata checks. */
+  date: Date | string;
+  venue: string | null;
+  neutralSite: boolean | null;
 }
 
 export interface NormalizedScoreGame {
@@ -544,6 +550,37 @@ export async function normalizeProviderScoreGames(options: {
   };
 }
 
+function orientationEntryByMappingId(
+  contract: OrientationReconciliationContract | undefined,
+  mappingId: string
+): OrientationReconciliationEntry | null {
+  if (!contract) return null;
+  return contract.entries.find((e) => e.id === mappingId) ?? null;
+}
+
+function scoreBelongsToTeam(options: {
+  teamId: string;
+  providerHomeTeamId: string | undefined;
+  providerAwayTeamId: string | undefined;
+  providerHomePoints: number | null | undefined;
+  providerAwayPoints: number | null | undefined;
+  candidatePoints: number;
+}): boolean {
+  if (
+    options.providerHomeTeamId === options.teamId &&
+    options.providerHomePoints === options.candidatePoints
+  ) {
+    return true;
+  }
+  if (
+    options.providerAwayTeamId === options.teamId &&
+    options.providerAwayPoints === options.candidatePoints
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export function planScoreUpdates(options: {
   season: number;
   week: number;
@@ -558,6 +595,7 @@ export function planScoreUpdates(options: {
   duplicateGames: number;
   extraBlockers?: string[];
   generatedAt?: string;
+  orientationContract?: OrientationReconciliationContract;
 }): ScorePlan {
   const blockers = [...(options.extraBlockers ?? [])];
   const expectedConfirmation = expectedScoreConfirmation(options.week);
@@ -567,6 +605,22 @@ export function planScoreUpdates(options: {
 
   if (options.mode === 'COMMIT' && !confirmationValid) {
     blockers.push(`COMMIT requires confirmation=${expectedConfirmation}`);
+  }
+
+  let orientationContract = options.orientationContract;
+  if (
+    !orientationContract &&
+    options.normalized.some((n) => n.orientationReconciliation)
+  ) {
+    try {
+      orientationContract = loadOrientationReconciliationContractFromRepoRoot();
+    } catch (err) {
+      blockers.push(
+        `orientation reconciliation contract load failed during score plan: ${
+          err instanceof Error ? err.message : String(err)
+        }`
+      );
+    }
   }
 
   const dbById = new Map(options.dbGames.map((g) => [g.id, g]));
@@ -688,22 +742,65 @@ export function planScoreUpdates(options: {
         games.push(row);
         continue;
       }
-      if (
-        orient.applied &&
-        n.completed &&
-        isFiniteNonNegInt(n.homePoints) &&
-        isFiniteNonNegInt(n.awayPoints) &&
-        isFiniteNonNegInt(n.rawProviderHomePoints) &&
-        isFiniteNonNegInt(n.rawProviderAwayPoints) &&
-        n.homePoints === n.rawProviderHomePoints &&
-        n.awayPoints === n.rawProviderAwayPoints
-      ) {
+
+      const entry = orientationEntryByMappingId(
+        orientationContract,
+        orient.mappingId
+      );
+      if (!entry) {
         row.action = 'identity_mismatch';
         blockers.push(
-          `orientation mapping ${orient.mappingId} refused double-transpose score copy on ${n.gameId}`
+          `orientation mapping ${orient.mappingId} missing from contract during score plan`
         );
         games.push(row);
         continue;
+      }
+      const metaBlockers = validateExistingCanonicalGame(entry, {
+        id: db.id,
+        homeTeamId: db.homeTeamId,
+        awayTeamId: db.awayTeamId,
+        season: db.season,
+        week: db.week,
+        date: db.date,
+        venue: db.venue,
+        neutralSite: db.neutralSite,
+      });
+      if (metaBlockers.length) {
+        row.action = 'identity_mismatch';
+        blockers.push(...metaBlockers);
+        games.push(row);
+        continue;
+      }
+
+      if (
+        n.completed &&
+        isFiniteNonNegInt(n.homePoints) &&
+        isFiniteNonNegInt(n.awayPoints)
+      ) {
+        const homeAssoc = scoreBelongsToTeam({
+          teamId: orient.canonicalHomeTeamId,
+          providerHomeTeamId: n.rawProviderHomeTeamId,
+          providerAwayTeamId: n.rawProviderAwayTeamId,
+          providerHomePoints: n.rawProviderHomePoints,
+          providerAwayPoints: n.rawProviderAwayPoints,
+          candidatePoints: n.homePoints,
+        });
+        const awayAssoc = scoreBelongsToTeam({
+          teamId: orient.canonicalAwayTeamId,
+          providerHomeTeamId: n.rawProviderHomeTeamId,
+          providerAwayTeamId: n.rawProviderAwayTeamId,
+          providerHomePoints: n.rawProviderHomePoints,
+          providerAwayPoints: n.rawProviderAwayPoints,
+          candidatePoints: n.awayPoints,
+        });
+        if (!homeAssoc || !awayAssoc) {
+          row.action = 'identity_mismatch';
+          blockers.push(
+            `orientation mapping ${orient.mappingId} refused score-to-team association failure on ${n.gameId}`
+          );
+          games.push(row);
+          continue;
+        }
       }
     }
 
@@ -1018,6 +1115,8 @@ export async function executeAtomicScoreCommitWithNormalized(options: {
     duplicateGames: options.plan.counts.duplicateGames,
   });
 
+  // Fail closed before any mutation callback: oriented rows must still validate
+  // canonical Game date/venue/neutralSite on the txn re-read snapshot.
   if (!rePlan.writeSafe) {
     throw new Error(
       `transaction aborted: score safety failed: ${rePlan.blockers.join('; ')}`
@@ -1043,16 +1142,32 @@ export async function executeAtomicScoreCommitWithNormalized(options: {
       );
     }
     if (
-      orient?.applied &&
+      orient &&
       n &&
-      isFiniteNonNegInt(n.rawProviderHomePoints) &&
-      isFiniteNonNegInt(n.rawProviderAwayPoints) &&
-      m.homeScore === n.rawProviderHomePoints &&
-      m.awayScore === n.rawProviderAwayPoints
+      isFiniteNonNegInt(m.homeScore) &&
+      isFiniteNonNegInt(m.awayScore)
     ) {
-      throw new Error(
-        `transaction aborted: orientation mapping ${orient.mappingId} refused double-transpose score write on ${m.gameId}`
-      );
+      const homeAssoc = scoreBelongsToTeam({
+        teamId: orient.canonicalHomeTeamId,
+        providerHomeTeamId: n.rawProviderHomeTeamId,
+        providerAwayTeamId: n.rawProviderAwayTeamId,
+        providerHomePoints: n.rawProviderHomePoints,
+        providerAwayPoints: n.rawProviderAwayPoints,
+        candidatePoints: m.homeScore,
+      });
+      const awayAssoc = scoreBelongsToTeam({
+        teamId: orient.canonicalAwayTeamId,
+        providerHomeTeamId: n.rawProviderHomeTeamId,
+        providerAwayTeamId: n.rawProviderAwayTeamId,
+        providerHomePoints: n.rawProviderHomePoints,
+        providerAwayPoints: n.rawProviderAwayPoints,
+        candidatePoints: m.awayScore,
+      });
+      if (!homeAssoc || !awayAssoc) {
+        throw new Error(
+          `transaction aborted: orientation mapping ${orient.mappingId} refused score-to-team association failure on ${m.gameId}`
+        );
+      }
     }
     await options.updateGameScores(m);
   }
@@ -1167,14 +1282,68 @@ export function verifyScorePostWrite(options: {
         );
       }
       if (
-        orient.applied &&
-        isFiniteNonNegInt(n.rawProviderHomePoints) &&
-        isFiniteNonNegInt(n.rawProviderAwayPoints) &&
-        Number(after.homeScore) === n.rawProviderHomePoints &&
-        Number(after.awayScore) === n.rawProviderAwayPoints
+        isFiniteNonNegInt(Number(after.homeScore)) &&
+        isFiniteNonNegInt(Number(after.awayScore))
+      ) {
+        const homeAssoc = scoreBelongsToTeam({
+          teamId: orient.canonicalHomeTeamId,
+          providerHomeTeamId: n.rawProviderHomeTeamId,
+          providerAwayTeamId: n.rawProviderAwayTeamId,
+          providerHomePoints: n.rawProviderHomePoints,
+          providerAwayPoints: n.rawProviderAwayPoints,
+          candidatePoints: Number(after.homeScore),
+        });
+        const awayAssoc = scoreBelongsToTeam({
+          teamId: orient.canonicalAwayTeamId,
+          providerHomeTeamId: n.rawProviderHomeTeamId,
+          providerAwayTeamId: n.rawProviderAwayTeamId,
+          providerHomePoints: n.rawProviderHomePoints,
+          providerAwayPoints: n.rawProviderAwayPoints,
+          candidatePoints: Number(after.awayScore),
+        });
+        if (!homeAssoc || !awayAssoc) {
+          reasons.push(
+            `orientation post-write score-to-team association failure on ${n.gameId}`
+          );
+        }
+      }
+      // Canonical metadata must remain stable across the write.
+      if (
+        before &&
+        (String(after.date) !== String(before.date) ||
+          after.venue !== before.venue ||
+          after.neutralSite !== before.neutralSite)
       ) {
         reasons.push(
-          `orientation post-write double-transpose detected on ${n.gameId}: wrote raw provider slots ${n.rawProviderHomePoints}-${n.rawProviderAwayPoints}`
+          `orientation post-write canonical metadata mutated on ${n.gameId}`
+        );
+      }
+
+      // Re-run schedule canonical metadata validator against post-write DB row.
+      try {
+        const contract =
+          loadOrientationReconciliationContractFromRepoRoot();
+        const entry = orientationEntryByMappingId(contract, orient.mappingId);
+        if (entry) {
+          const metaBlockers = validateExistingCanonicalGame(entry, {
+            id: after.id,
+            homeTeamId: after.homeTeamId,
+            awayTeamId: after.awayTeamId,
+            season: after.season,
+            week: after.week,
+            date: after.date,
+            venue: after.venue,
+            neutralSite: after.neutralSite,
+          });
+          for (const b of metaBlockers) {
+            reasons.push(`orientation post-write metadata: ${b}`);
+          }
+        }
+      } catch (err) {
+        reasons.push(
+          `orientation post-write contract load failed: ${
+            err instanceof Error ? err.message : String(err)
+          }`
         );
       }
     }
