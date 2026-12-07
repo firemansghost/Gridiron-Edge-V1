@@ -1,0 +1,22 @@
+name: Check CFBD postseason calendar probe V1
+on:
+  pull_request:
+    paths:
+      - scripts/research/cfbd_postseason_calendar_probe_v1.py
+      - scripts/research/test_cfbd_postseason_calendar_probe_v1.py
+      - .github/workflows/research-cfbd-postseason-calendar-probe-v1.yml
+      - .github/workflows/check-research-cfbd-postseason-calendar-probe-v1.yml
+      - research/cfbd/CFBD_POSTSEASON_CALENDAR_PROBE_V1.md
+permissions:
+  contents: read
+jobs:
+  offline-boundary-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s scripts/research -p test_cfbd_postseason_calendar_probe_v1.py -v
