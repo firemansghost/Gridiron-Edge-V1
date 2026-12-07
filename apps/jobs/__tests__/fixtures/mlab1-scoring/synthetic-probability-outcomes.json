@@ -4,7 +4,8 @@
   "liveAccepted": false,
   "notes": [
     "Synthetic only — not production evidence; not portable liveAccepted.",
-    "Hand-checkable Brier/log-loss anchors for draft helper tests."
+    "Hand-checkable Brier/log-loss anchors for draft helper tests.",
+    "CONDITIONAL ACCEPT A–E: unit-interval before clamp; American |odds|>=100; availability≠selection; paired IDs."
   ],
   "probabilityOutcomes": [
     { "gameId": "syn-g1", "p": 0.7, "y": 1 },
@@ -21,6 +22,15 @@
     "brierPerObs": [0.09, 0.49, 0.16, 0.36, 0.25, 0.01, 0.01, 0.04]
   },
   "americanPairs": [
+    {
+      "label": "even_-100_+100",
+      "homeAmerican": -100,
+      "awayAmerican": 100,
+      "expectedRawHome": 0.5,
+      "expectedRawAway": 0.5,
+      "expectedNoVigHome": 0.5,
+      "expectedNoVigAway": 0.5
+    },
     {
       "label": "even_-110_-110",
       "homeAmerican": -110,
@@ -41,6 +51,7 @@
       "expectedNoVigAway": 0.375
     }
   ],
+  "invalidAmericans": [0, 50, -50, 99, -99],
   "marginErrors": [2.0, -1.0, 0.0, 4.0, -3.0],
   "expectedMargin": {
     "mae": 2.0,
@@ -49,9 +60,24 @@
     "medianAe": 2.0
   },
   "pairedScores": [
-    { "gameId": "syn-g1", "modelScore": 0.09, "marketScore": 0.04 },
-    { "gameId": "syn-g2", "modelScore": 0.49, "marketScore": 0.36 },
-    { "gameId": "syn-g3", "modelScore": 0.16, "marketScore": 0.25 }
+    {
+      "pairId": "pair-syn-g1-model-market",
+      "gameId": "syn-g1",
+      "modelScore": 0.09,
+      "marketScore": 0.04
+    },
+    {
+      "pairId": "pair-syn-g2-model-market",
+      "gameId": "syn-g2",
+      "modelScore": 0.49,
+      "marketScore": 0.36
+    },
+    {
+      "pairId": "pair-syn-g3-model-market",
+      "gameId": "syn-g3",
+      "modelScore": 0.16,
+      "marketScore": 0.25
+    }
   ],
   "expectedPaired": {
     "meanDiff": 0.03,
@@ -69,10 +95,18 @@
     {
       "gameId": "syn-g2",
       "frameId": "F-full",
-      "predictionStatus": "NO_SELECTION",
+      "predictionStatus": "AVAILABLE",
       "selectionSide": "NO_SELECTION",
       "p": 0.55,
       "y": 0
+    },
+    {
+      "gameId": "syn-g10",
+      "frameId": "F-full",
+      "predictionStatus": "MISSING",
+      "selectionSide": "NO_SELECTION",
+      "p": null,
+      "y": null
     },
     {
       "gameId": "syn-g1",
@@ -103,8 +137,9 @@
     {
       "gameId": "bad-avail",
       "frameId": "F-avail",
-      "predictionStatus": "NO_SELECTION",
-      "p": 0.5,
+      "predictionStatus": "MISSING",
+      "selectionSide": "NO_SELECTION",
+      "p": null,
       "y": 1
     },
     {
@@ -114,6 +149,14 @@
       "selectionSide": "NO_SELECTION",
       "p": 0.5,
       "y": 1
+    },
+    {
+      "gameId": "bad-missing-selected",
+      "frameId": "F-full",
+      "predictionStatus": "MISSING",
+      "selectionSide": "HOME",
+      "p": null,
+      "y": null
     }
   ]
 }

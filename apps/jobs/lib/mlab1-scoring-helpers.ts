@@ -1,7 +1,7 @@
 /**
  * MLAB-1 scoring helpers (draft) — pure, secret-free math only.
  *
- * Scope (auth §4 / design packet item I + S3):
+ * Scope (auth §4 / design packet item I + S3; CONDITIONAL ACCEPT A–E):
  *   Brier, log loss, reliability bins, paired score diffs,
  *   MAE / RMSE / bias, no-vig helpers, availability validation.
  *
@@ -10,12 +10,16 @@
  *   - no production wiring (capture, cards, selection, DB, HTTP)
  *   - do not embed scores inside ML-CAL capture artifacts
  *   - synthetic fixtures only in this draft PR
+ *   - do not touch frozen ML-CAL integrated-regression 615/627 inventory
  */
 
 export const MLAB1_SCORING_MODULE_ID = 'mlab1-scoring-helpers-v1-draft' as const;
 
 /** Matches production Core ML clamp in apps/web/lib/core-v1-moneyline.ts. */
 export const DEFAULT_PROB_CLAMP = { min: 0.01, max: 0.99 } as const;
+
+/** Minimum |American| for a valid moneyline price (±100 even-money inclusive). */
+export const MIN_ABS_AMERICAN_ODDS = 100 as const;
 
 /** Frozen default reliability bins for Lab draft (equal-width 10 bins on [0,1]). */
 export const DEFAULT_RELIABILITY_BINS: ReadonlyArray<{ lo: number; hi: number }> = [
@@ -36,11 +40,11 @@ export type BinaryOutcome = 0 | 1;
 /** Frame IDs from MLAB-1 design packet item F. */
 export type Mlab1FrameId = 'F-full' | 'F-avail' | 'F-sel' | 'F-off-sel';
 
-export type PredictionAvailability =
-  | 'AVAILABLE'
-  | 'NO_SELECTION'
-  | 'UNAVAILABLE'
-  | 'MISSING';
+/**
+ * Forecast availability only — not selection.
+ * Selection lives on `SelectionSide` (HOME | AWAY | NO_SELECTION).
+ */
+export type PredictionAvailability = 'AVAILABLE' | 'UNAVAILABLE' | 'MISSING';
 
 export type SelectionSide = 'HOME' | 'AWAY' | 'NO_SELECTION';
 
@@ -52,6 +56,7 @@ export interface ProbClamp {
 export interface ProbabilityOutcomeRow {
   readonly p: number;
   readonly y: BinaryOutcome;
+  /** Required when feeding reliability / paired Lab tables. */
   readonly gameId?: string;
 }
 
@@ -69,9 +74,13 @@ export interface ReliabilityBinResult {
   readonly n: number;
   readonly meanP: number | null;
   readonly observedRate: number | null;
+  /** Game IDs placed in this bin (empty when n=0). */
+  readonly gameIds: ReadonlyArray<string>;
 }
 
 export interface PairedScoreRow {
+  /** Explicit pair identity — must be unique within a paired call. */
+  readonly pairId: string;
   readonly gameId: string;
   readonly modelScore: number;
   readonly marketScore: number;
@@ -81,7 +90,11 @@ export interface PairedScoreDiffSummary {
   readonly n: number;
   readonly meanDiff: number | null;
   readonly maeDiff: number | null;
-  readonly diffs: ReadonlyArray<{ gameId: string; diff: number }>;
+  readonly diffs: ReadonlyArray<{
+    pairId: string;
+    gameId: string;
+    diff: number;
+  }>;
 }
 
 export interface NoVigPairOk {
@@ -104,8 +117,10 @@ export type NoVigPairResult = NoVigPairOk | NoVigPairErr;
 export interface AvailabilityRow {
   readonly gameId: string;
   readonly frameId: Mlab1FrameId;
+  /** Forecast availability — never encodes selection. */
   readonly predictionStatus: PredictionAvailability;
-  readonly selectionSide?: SelectionSide | null;
+  /** Selection side — independent of availability. */
+  readonly selectionSide: SelectionSide;
   readonly p?: number | null;
   readonly y?: BinaryOutcome | null;
 }
@@ -116,6 +131,7 @@ export interface AvailabilityValidationResult {
   readonly counts: {
     readonly n: number;
     readonly byStatus: Readonly<Record<PredictionAvailability, number>>;
+    readonly bySelection: Readonly<Record<SelectionSide, number>>;
     readonly byFrame: Readonly<Record<Mlab1FrameId, number>>;
   };
 }
@@ -127,29 +143,57 @@ function assertFiniteNumber(value: number, label: string): void {
 }
 
 /**
+ * A: Require finite p in [0, 1] *before* any clamp.
+ * Clamp may shrink toward production [0.01, 0.99] but must not launder out-of-range inputs.
+ */
+export function assertFiniteUnitInterval(p: number, label = 'p'): number {
+  assertFiniteNumber(p, label);
+  if (p < 0 || p > 1) {
+    throw new RangeError(`${label} must be finite in [0,1] before clamp (got ${p})`);
+  }
+  return p;
+}
+
+/**
  * Clamp probability for log-loss / reporting.
  * Default matches production [0.01, 0.99]; callers may override and must disclose.
+ * Rejects non-finite / out-of-[0,1] inputs before clamping (A).
  */
 export function clampProbability(
   p: number,
   clamp: ProbClamp = DEFAULT_PROB_CLAMP
 ): number {
-  assertFiniteNumber(p, 'p');
+  assertFiniteUnitInterval(p, 'p');
   assertFiniteNumber(clamp.min, 'clamp.min');
   assertFiniteNumber(clamp.max, 'clamp.max');
   if (!(clamp.min < clamp.max)) {
     throw new RangeError('clamp.min must be < clamp.max');
   }
+  if (clamp.min < 0 || clamp.max > 1) {
+    throw new RangeError('clamp bounds must themselves lie within [0,1]');
+  }
   return Math.min(clamp.max, Math.max(clamp.min, p));
 }
 
 /**
+ * B: Valid American moneyline requires finite |american| >= 100 (±100 even-money OK).
+ * Values in (-100, 100) excluding nothing valid — reject as non-American.
+ */
+export function isValidAmericanOdds(american: number): boolean {
+  return (
+    typeof american === 'number' &&
+    Number.isFinite(american) &&
+    Math.abs(american) >= MIN_ABS_AMERICAN_ODDS
+  );
+}
+
+/**
  * Raw American → implied probability (vig retained).
- * Formula twin of apps/web/lib/market-line-helpers.ts `americanToProb`.
+ * Formula twin of apps/web/lib/market-line-helpers.ts `americanToProb` for |odds|>=100.
  * Intentionally duplicated so this module stays free of prod import wiring.
  */
 export function rawImpliedFromAmerican(american: number): number | null {
-  if (typeof american !== 'number' || !Number.isFinite(american) || american === 0) {
+  if (!isValidAmericanOdds(american)) {
     return null;
   }
   if (american > 0) {
@@ -160,12 +204,15 @@ export function rawImpliedFromAmerican(american: number): number | null {
 
 /**
  * Two-sided proportional multiplicative de-vig.
- * Requires a coherent home/away American pair at the same as-of.
+ * Requires a coherent home/away American pair at the same as-of (|odds| >= 100 each).
  */
 export function noVigPairFromAmericans(
   homeAmerican: number,
   awayAmerican: number
 ): NoVigPairResult {
+  if (!isValidAmericanOdds(homeAmerican) || !isValidAmericanOdds(awayAmerican)) {
+    return { ok: false, reason: 'invalid_american_price' };
+  }
   const rawHome = rawImpliedFromAmerican(homeAmerican);
   const rawAway = rawImpliedFromAmerican(awayAmerican);
   if (rawHome === null || rawAway === null) {
@@ -189,9 +236,9 @@ export function noVigPairFromAmericans(
   };
 }
 
-/** Single-observation Brier: (p − y)². Does not clamp p. */
+/** Single-observation Brier: (p − y)². Requires finite p in [0,1] (A); does not clamp. */
 export function brierObservation(p: number, y: BinaryOutcome): number {
-  assertFiniteNumber(p, 'p');
+  assertFiniteUnitInterval(p, 'p');
   if (y !== 0 && y !== 1) {
     throw new RangeError('y must be 0 or 1');
   }
@@ -201,7 +248,7 @@ export function brierObservation(p: number, y: BinaryOutcome): number {
 
 /**
  * Single-observation log loss with disclosed clamp policy.
- * Default clamp matches production Core ML bounds.
+ * Validates finite [0,1] before clamp (A). Default clamp matches production Core ML bounds.
  */
 export function logLossObservation(
   p: number,
@@ -245,9 +292,17 @@ export function meanLogLoss(
   return { n: rows.length, mean: sum / rows.length, clamp };
 }
 
+function requireNonEmptyId(value: unknown, label: string): string {
+  if (typeof value !== 'string' || value.trim() === '') {
+    throw new TypeError(`${label} must be a non-empty string`);
+  }
+  return value;
+}
+
 /**
  * Reliability table on frozen bins.
  * Last bin is closed on the right (includes 1.0); earlier bins are [lo, hi).
+ * D: every row must carry a unique non-empty gameId (paired/reliability identity).
  */
 export function reliabilityTable(
   rows: ReadonlyArray<ProbabilityOutcomeRow>,
@@ -262,11 +317,18 @@ export function reliabilityTable(
     n: 0,
     sumP: 0,
     sumY: 0,
+    gameIds: [] as string[],
   }));
   const last = bins.length - 1;
+  const seenGameIds = new Set<string>();
 
   for (const row of rows) {
-    assertFiniteNumber(row.p, 'p');
+    const gameId = requireNonEmptyId(row.gameId, 'gameId');
+    if (seenGameIds.has(gameId)) {
+      throw new RangeError(`duplicate gameId in reliability rows: ${gameId}`);
+    }
+    seenGameIds.add(gameId);
+    assertFiniteUnitInterval(row.p, 'p');
     if (row.y !== 0 && row.y !== 1) {
       throw new RangeError('y must be 0 or 1');
     }
@@ -281,6 +343,7 @@ export function reliabilityTable(
         acc[i]!.n += 1;
         acc[i]!.sumP += row.p;
         acc[i]!.sumY += row.y;
+        acc[i]!.gameIds.push(gameId);
         placed = true;
         break;
       }
@@ -296,20 +359,28 @@ export function reliabilityTable(
     n: a.n,
     meanP: a.n === 0 ? null : a.sumP / a.n,
     observedRate: a.n === 0 ? null : a.sumY / a.n,
+    gameIds: a.gameIds,
   }));
 }
 
 /**
- * Paired model−market score differences (modelScore − marketScore), one row per game.
- * Use the same proper-score definition on both sides before calling.
+ * Paired model−market score differences (modelScore − marketScore).
+ * D: each row requires unique non-empty pairId + non-empty gameId.
  */
 export function pairedScoreDiffs(
   rows: ReadonlyArray<PairedScoreRow>
 ): PairedScoreDiffSummary {
+  const seenPairIds = new Set<string>();
   const diffs = rows.map((r) => {
+    const pairId = requireNonEmptyId(r.pairId, 'pairId');
+    const gameId = requireNonEmptyId(r.gameId, 'gameId');
+    if (seenPairIds.has(pairId)) {
+      throw new RangeError(`duplicate pairId in paired rows: ${pairId}`);
+    }
+    seenPairIds.add(pairId);
     assertFiniteNumber(r.modelScore, 'modelScore');
     assertFiniteNumber(r.marketScore, 'marketScore');
-    return { gameId: r.gameId, diff: r.modelScore - r.marketScore };
+    return { pairId, gameId, diff: r.modelScore - r.marketScore };
   });
   if (diffs.length === 0) {
     return { n: 0, meanDiff: null, maeDiff: null, diffs };
@@ -364,9 +435,14 @@ export function continuousErrorSummary(
 
 const EMPTY_STATUS_COUNTS: Record<PredictionAvailability, number> = {
   AVAILABLE: 0,
-  NO_SELECTION: 0,
   UNAVAILABLE: 0,
   MISSING: 0,
+};
+
+const EMPTY_SELECTION_COUNTS: Record<SelectionSide, number> = {
+  HOME: 0,
+  AWAY: 0,
+  NO_SELECTION: 0,
 };
 
 const EMPTY_FRAME_COUNTS: Record<Mlab1FrameId, number> = {
@@ -378,9 +454,14 @@ const EMPTY_FRAME_COUNTS: Record<Mlab1FrameId, number> = {
 
 const VALID_STATUSES = new Set<PredictionAvailability>([
   'AVAILABLE',
-  'NO_SELECTION',
   'UNAVAILABLE',
   'MISSING',
+]);
+
+const VALID_SELECTIONS = new Set<SelectionSide>([
+  'HOME',
+  'AWAY',
+  'NO_SELECTION',
 ]);
 
 const VALID_FRAMES = new Set<Mlab1FrameId>([
@@ -391,8 +472,9 @@ const VALID_FRAMES = new Set<Mlab1FrameId>([
 ]);
 
 /**
- * Validate availability / frame labeling for synthetic Lab rows.
- * Does not invent missing forecasts; rejects silent frame promotion.
+ * C: Validate availability vs selection as independent axes.
+ * Does not invent missing forecasts; rejects silent frame promotion;
+ * rejects encoding selection as predictionStatus.
  */
 export function validateAvailabilityRows(
   rows: ReadonlyArray<AvailabilityRow>
@@ -400,6 +482,9 @@ export function validateAvailabilityRows(
   const errors: string[] = [];
   const byStatus: Record<PredictionAvailability, number> = {
     ...EMPTY_STATUS_COUNTS,
+  };
+  const bySelection: Record<SelectionSide, number> = {
+    ...EMPTY_SELECTION_COUNTS,
   };
   const byFrame: Record<Mlab1FrameId, number> = { ...EMPTY_FRAME_COUNTS };
   const seenGameFrame = new Set<string>();
@@ -417,7 +502,13 @@ export function validateAvailabilityRows(
       continue;
     }
     if (!VALID_STATUSES.has(row.predictionStatus)) {
-      errors.push(`${prefix}: invalid predictionStatus`);
+      errors.push(
+        `${prefix}: invalid predictionStatus (availability only; selection is separate)`
+      );
+      continue;
+    }
+    if (!VALID_SELECTIONS.has(row.selectionSide)) {
+      errors.push(`${prefix}: invalid selectionSide`);
       continue;
     }
 
@@ -428,6 +519,7 @@ export function validateAvailabilityRows(
     seenGameFrame.add(key);
 
     byStatus[row.predictionStatus] += 1;
+    bySelection[row.selectionSide] += 1;
     byFrame[row.frameId] += 1;
 
     if (row.frameId === 'F-avail' && row.predictionStatus !== 'AVAILABLE') {
@@ -439,12 +531,12 @@ export function validateAvailabilityRows(
     if (row.frameId === 'F-sel' || row.frameId === 'F-off-sel') {
       if (row.selectionSide !== 'HOME' && row.selectionSide !== 'AWAY') {
         errors.push(
-          `${prefix}: ${row.frameId} requires selectionSide HOME|AWAY`
+          `${prefix}: ${row.frameId} requires selectionSide HOME|AWAY (got ${row.selectionSide})`
         );
       }
-      if (row.predictionStatus === 'NO_SELECTION') {
+      if (row.predictionStatus !== 'AVAILABLE') {
         errors.push(
-          `${prefix}: ${row.frameId} cannot use predictionStatus=NO_SELECTION`
+          `${prefix}: ${row.frameId} requires predictionStatus=AVAILABLE`
         );
       }
     }
@@ -457,7 +549,17 @@ export function validateAvailabilityRows(
     }
 
     if (row.p != null && Number.isFinite(row.p) && (row.p < 0 || row.p > 1)) {
-      errors.push(`${prefix}: p out of [0,1]`);
+      errors.push(`${prefix}: p out of [0,1] before clamp`);
+    }
+
+    if (
+      (row.predictionStatus === 'UNAVAILABLE' ||
+        row.predictionStatus === 'MISSING') &&
+      row.selectionSide !== 'NO_SELECTION'
+    ) {
+      errors.push(
+        `${prefix}: non-AVAILABLE forecast cannot carry a selected side`
+      );
     }
 
     if (row.y != null && row.y !== 0 && row.y !== 1) {
@@ -471,6 +573,7 @@ export function validateAvailabilityRows(
     counts: {
       n: rows.length,
       byStatus,
+      bySelection,
       byFrame,
     },
   };
