@@ -1,0 +1,96 @@
+{
+  "status": "PROPOSED_REAL_FITFREE_IO_CONTRACT_NOT_EXECUTABLE",
+  "executionAuthorizedNow": false,
+  "requiresSeparateCoordinatorAccept": true,
+  "experimentId": "retrospective_margin_missingness_v1",
+  "stage": "fit-free-real-raw-ingress-matrix-qualification-only",
+  "input": {
+    "artifact": "outputs/predictors-20261106-02/raw-f14.json",
+    "windowsAbsolutePath": "C:\\Users\\Bobby\\GridironEvidence\\rmm1\\raw-f14\\raw-f14.json",
+    "absolutePathOperatorSupplied": true,
+    "bytes": 19168570,
+    "sha256": "8abe972f6213f64474cf4a9eec7562c4a2a0167307fc5ce637f0cc4766910598",
+    "datasetId": "raw-f14@8abe972f6213f64474cf4a9eec7562c4a2a0167307fc5ce637f0cc4766910598",
+    "expectedCounts": {
+      "2022": 734,
+      "2023": 750,
+      "2024": 752
+    },
+    "expectedGames": 2236,
+    "expectedSideRows": 4472,
+    "expectedCells": 62608,
+    "schema": "v2-raw-f14-context-F14-formAudit-opaque-legacyControls",
+    "contextManifest": {
+      "required": true,
+      "derivedFromRawPredictors": false,
+      "repoPresence": "NOT_PRESENT_IN_CHECKOUT",
+      "recoveryStatus": "BYTES_MISSING_RECOVERY_REQUIRED"
+    },
+    "archiveReopen": false,
+    "network": false
+  },
+  "kernel": {
+    "path": "scripts/research/rmm1/folds/fold_kernel.py",
+    "sha256": "b5ffa929d5d2b7aecd9516119ba43984044431dbf6acefe2b9b23789fb81826a",
+    "byteChangeRequiresRenewedReview": true
+  },
+  "freeze": {
+    "SOURCE_SPECIFICATION.md": "850a7371f1bb202d08fedaaa66569fd436c7dcee54b5726af600f6a0f559d7a0",
+    "ADOPTION_RECORD.md": "4167ce0faa5afccfad32cde63a31f3b82e23acca263f03363cd2b2d564dc7a4e"
+  },
+  "lease": {
+    "formatVersion": "RMM1_FITFREE_LEASE_V1_DURABLE",
+    "leaseId": "operator-issued-unique",
+    "mode": "REAL_RAW_F14_PROPOSED",
+    "expiresAtUtc": "operator-issued-Z",
+    "rawAbsolutePath": "C:\\Users\\Bobby\\GridironEvidence\\rmm1\\raw-f14\\raw-f14.json",
+    "expectedBytes": 19168570,
+    "expectedSha256": "8abe972f6213f64474cf4a9eec7562c4a2a0167307fc5ce637f0cc4766910598",
+    "outputRoot": "exclusive-absent-directory",
+    "durableLeaseDir": "exclusive-absent-lease-directory",
+    "maxAuthorizedRawReads": 1,
+    "verifyAndConsumeSameBuffer": true,
+    "bindBufferToSession": true,
+    "autoRetries": 0,
+    "onUnauthorizedOrFailOrBlock": "STOP_AND_PERSIST_LEASE",
+    "restartReplay": "REFUSED",
+    "modelFitAllowed": false,
+    "historicalTargetReadAllowed": false,
+    "sealed2025Read": false,
+    "realExecutionAuthorized": "must-be-true-only-on-future-accept-issued-lease",
+    "networkAllowed": false,
+    "archiveReopenAllowed": false
+  },
+  "outputs": {
+    "predictorOnlyFoldMatrices": true,
+    "trainingOnlyStatsAndSupport": true,
+    "ledgers": [
+      "sourceReadLedger",
+      "contextManifestLedger",
+      "populationLedger",
+      "supportRouteLedger",
+      "matrixDigests",
+      "matrixContract",
+      "refusalBlockedLedger",
+      "budgetLedger"
+    ],
+    "targets": false,
+    "predictions": false,
+    "coefficients": false,
+    "metrics": false
+  },
+  "localWindowsFeasibility": {
+    "rawCandidate": "C:\\Users\\Bobby\\GridironEvidence\\rmm1\\raw-f14\\raw-f14.json",
+    "disabledEntry": "scripts/research/rmm1/ingress/windows_real_runner_disabled.py",
+    "python": "CPython 3.13.7 isolated -I -S -B required",
+    "junctionReparseSymlinkRefusal": true,
+    "pathOnceBinding": true,
+    "feasibleWhen": "bytes present, SHA match, context manifest recovered, exclusive output+lease dirs, ACCEPT issued"
+  },
+  "cloudAgentFeasibility": {
+    "rawBytesPresentOnAgentFs": false,
+    "kernelPresent": true,
+    "syntheticBoundaryQualificationRunnable": true,
+    "realExecutionBlockedUntil": "durable path + context manifest + coordinator ACCEPT + fresh lease"
+  }
+}

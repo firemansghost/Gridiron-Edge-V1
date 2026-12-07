@@ -1,0 +1,25 @@
+{
+  "status": "FIT_FREE_MATRIX_ARTIFACT_CONTRACT",
+  "folds": 7,
+  "widths": {
+    "F14": 141,
+    "F10": 101,
+    "B2": 11
+  },
+  "targets": false,
+  "coefficients": false,
+  "predictions": false,
+  "hfaNumericFabricated": false,
+  "predictionCoverage": "NOT_RUN",
+  "everyRowWidthValidated": true,
+  "deterministicInspectableLedgers": [
+    "sourceReadLedger",
+    "contextManifestLedger",
+    "populationLedger",
+    "supportRouteLedger",
+    "matrixDigests",
+    "matrixContract",
+    "refusalBlockedLedger",
+    "budgetLedger"
+  ]
+}
