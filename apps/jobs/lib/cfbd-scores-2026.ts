@@ -16,6 +16,12 @@ import {
   type TeamLookup,
   type TeamResolutionResult,
 } from '../src/preseason/cfbd-schedule-ingest';
+import {
+  loadOrientationReconciliationContractFromRepoRoot,
+  projectScoreOrientation,
+  type OrientationApplyDiagnostic,
+  type OrientationReconciliationContract,
+} from './cfbd-provider-orientation-reconciliation-v1';
 
 export const SCORES_SEASON = 2026;
 export const WEEK1_GAME_COUNT = 51;
@@ -72,8 +78,15 @@ export interface NormalizedScoreGame {
   homeTeamName: string;
   awayTeamName: string;
   completed: boolean;
+  /** Scores oriented to canonical Game.homeTeamId / awayTeamId (mutation fields). */
   homePoints: number | null;
   awayPoints: number | null;
+  /** Raw CFBD provider orientation retained for audit; never copied into DB as-is when remapped. */
+  rawProviderHomeTeamId?: string;
+  rawProviderAwayTeamId?: string;
+  rawProviderHomePoints?: number | null;
+  rawProviderAwayPoints?: number | null;
+  orientationReconciliation?: OrientationApplyDiagnostic;
 }
 
 export interface PlannedScoreRow {
@@ -81,6 +94,7 @@ export interface PlannedScoreRow {
   awayTeam: string;
   homeTeam: string;
   providerCompleted: boolean;
+  /** Raw provider away/home points (provider orientation). */
   providerAwayScore: number | null;
   providerHomeScore: number | null;
   dbStatus: string | null;
@@ -90,6 +104,7 @@ export interface PlannedScoreRow {
   plannedHomeScore?: number;
   plannedAwayScore?: number;
   plannedStatus?: 'final';
+  orientationReconciliation?: OrientationApplyDiagnostic;
 }
 
 export interface ScorePlan {
@@ -117,7 +132,9 @@ export interface ScorePlan {
     dbOnlyGames: number;
     unresolvedTeams: number;
     duplicateGames: number;
+    orientationReconciled: number;
   };
+  orientationReconciliation: OrientationApplyDiagnostic[];
   games: PlannedScoreRow[];
   plannedMutations: Array<{
     gameId: string;
@@ -323,14 +340,17 @@ export async function normalizeProviderScoreGames(options: {
   providerGames: CfbdProviderGame[];
   teamLookup: TeamLookup;
   aliases: Map<string, string>;
+  orientationContract?: OrientationReconciliationContract;
 }): Promise<{
   normalized: NormalizedScoreGame[];
   blockers: string[];
   unresolvedTeams: number;
   duplicateGames: number;
   resolutions: Map<string, TeamResolutionResult>;
+  orientationReconciliation: OrientationApplyDiagnostic[];
 }> {
   const blockers: string[] = [];
+  const orientationDiagnostics: OrientationApplyDiagnostic[] = [];
   const weekIssues = assertProviderWeeksMatch(
     options.providerGames,
     options.week
@@ -382,6 +402,26 @@ export async function normalizeProviderScoreGames(options: {
     }
   }
 
+  let orientationContract = options.orientationContract;
+  if (!orientationContract) {
+    try {
+      orientationContract = loadOrientationReconciliationContractFromRepoRoot();
+    } catch (err) {
+      blockers.push(
+        `orientation reconciliation contract load failed: ${
+          err instanceof Error ? err.message : String(err)
+        }`
+      );
+      orientationContract = {
+        capability: 'cfbd_provider_orientation_reconciliation_v1',
+        version: 1,
+        authority: 'version_controlled_incident_mapping',
+        productionAuthorization: 'incident_only',
+        entries: [],
+      };
+    }
+  }
+
   const normalized: NormalizedScoreGame[] = [];
   const seenIds = new Set<string>();
   let duplicateGames = 0;
@@ -391,12 +431,81 @@ export async function normalizeProviderScoreGames(options: {
     const awayRes = resolutions.get(g.awayTeam);
     if (!homeRes?.resolvedId || !awayRes?.resolvedId) continue;
 
-    const gameId = buildGameId(
+    const completed = Boolean(g.completed);
+    let rawHomePoints: number | null =
+      g.homePoints === null || g.homePoints === undefined
+        ? null
+        : Number(g.homePoints);
+    let rawAwayPoints: number | null =
+      g.awayPoints === null || g.awayPoints === undefined
+        ? null
+        : Number(g.awayPoints);
+
+    const providerBuiltGameId = buildGameId(
       options.season,
       options.week,
       awayRes.resolvedId,
       homeRes.resolvedId
     );
+
+    if (completed) {
+      if (!isFiniteNonNegInt(rawHomePoints) || !isFiniteNonNegInt(rawAwayPoints)) {
+        blockers.push(
+          `completed provider game ${providerBuiltGameId} has invalid scores home=${String(g.homePoints)} away=${String(g.awayPoints)}`
+        );
+        rawHomePoints = null;
+        rawAwayPoints = null;
+      }
+    }
+
+    let gameId = providerBuiltGameId;
+    let homeTeamId = homeRes.resolvedId;
+    let awayTeamId = awayRes.resolvedId;
+    let homePoints =
+      completed && isFiniteNonNegInt(rawHomePoints) ? rawHomePoints : null;
+    let awayPoints =
+      completed && isFiniteNonNegInt(rawAwayPoints) ? rawAwayPoints : null;
+    let orientation: OrientationApplyDiagnostic | undefined;
+
+    try {
+      const projected = projectScoreOrientation({
+        contract: orientationContract,
+        season: options.season,
+        week: options.week,
+        providerGame: g,
+        providerHomeTeamId: homeRes.resolvedId,
+        providerAwayTeamId: awayRes.resolvedId,
+        providerHomePoints:
+          completed && isFiniteNonNegInt(rawHomePoints) ? rawHomePoints : null,
+        providerAwayPoints:
+          completed && isFiniteNonNegInt(rawAwayPoints) ? rawAwayPoints : null,
+      });
+      if (projected) {
+        orientation = projected.diagnostic;
+        orientationDiagnostics.push(projected.diagnostic);
+        gameId = projected.gameId;
+        homeTeamId = projected.homeTeamId;
+        awayTeamId = projected.awayTeamId;
+        // Canonical DB fields come from team-identity mapping — never a direct
+        // copy of provider homePoints/awayPoints when orientation differs.
+        homePoints = projected.homePoints;
+        awayPoints = projected.awayPoints;
+        if (
+          completed &&
+          (!isFiniteNonNegInt(homePoints) || !isFiniteNonNegInt(awayPoints))
+        ) {
+          blockers.push(
+            `orientation mapping ${projected.diagnostic.mappingId} produced invalid canonical scores for ${gameId}`
+          );
+          homePoints = null;
+          awayPoints = null;
+        }
+      }
+    } catch (err) {
+      blockers.push(err instanceof Error ? err.message : String(err));
+      continue;
+    }
+
     if (seenIds.has(gameId)) {
       duplicateGames += 1;
       blockers.push(`duplicate canonical gameId ${gameId}`);
@@ -404,37 +513,24 @@ export async function normalizeProviderScoreGames(options: {
     }
     seenIds.add(gameId);
 
-    const completed = Boolean(g.completed);
-    let homePoints: number | null =
-      g.homePoints === null || g.homePoints === undefined
-        ? null
-        : Number(g.homePoints);
-    let awayPoints: number | null =
-      g.awayPoints === null || g.awayPoints === undefined
-        ? null
-        : Number(g.awayPoints);
-
-    if (completed) {
-      if (!isFiniteNonNegInt(homePoints) || !isFiniteNonNegInt(awayPoints)) {
-        blockers.push(
-          `completed provider game ${gameId} has invalid scores home=${String(g.homePoints)} away=${String(g.awayPoints)}`
-        );
-        homePoints = null;
-        awayPoints = null;
-      }
-    }
-
     normalized.push({
       gameId,
       season: options.season,
       week: options.week,
-      homeTeamId: homeRes.resolvedId,
-      awayTeamId: awayRes.resolvedId,
+      homeTeamId,
+      awayTeamId,
       homeTeamName: g.homeTeam,
       awayTeamName: g.awayTeam,
       completed,
-      homePoints: completed && isFiniteNonNegInt(homePoints) ? homePoints : null,
-      awayPoints: completed && isFiniteNonNegInt(awayPoints) ? awayPoints : null,
+      homePoints,
+      awayPoints,
+      rawProviderHomeTeamId: homeRes.resolvedId,
+      rawProviderAwayTeamId: awayRes.resolvedId,
+      rawProviderHomePoints:
+        completed && isFiniteNonNegInt(rawHomePoints) ? rawHomePoints : null,
+      rawProviderAwayPoints:
+        completed && isFiniteNonNegInt(rawAwayPoints) ? rawAwayPoints : null,
+      orientationReconciliation: orientation,
     });
   }
 
@@ -444,6 +540,7 @@ export async function normalizeProviderScoreGames(options: {
     unresolvedTeams,
     duplicateGames,
     resolutions,
+    orientationReconciliation: orientationDiagnostics,
   };
 }
 
@@ -511,6 +608,10 @@ export function planScoreUpdates(options: {
   let alreadyFinalSame = 0;
   let scoreConflicts = 0;
 
+  const orientationReconciliation = options.normalized
+    .map((n) => n.orientationReconciliation)
+    .filter((d): d is OrientationApplyDiagnostic => Boolean(d));
+
   for (const n of options.normalized) {
     const db = dbById.get(n.gameId) ?? null;
     const row: PlannedScoreRow = {
@@ -518,12 +619,20 @@ export function planScoreUpdates(options: {
       awayTeam: n.awayTeamName,
       homeTeam: n.homeTeamName,
       providerCompleted: n.completed,
-      providerAwayScore: n.awayPoints,
-      providerHomeScore: n.homePoints,
+      // Audit retains raw provider orientation scores when present.
+      providerAwayScore:
+        n.rawProviderAwayPoints !== undefined
+          ? n.rawProviderAwayPoints
+          : n.awayPoints,
+      providerHomeScore:
+        n.rawProviderHomePoints !== undefined
+          ? n.rawProviderHomePoints
+          : n.homePoints,
       dbStatus: db?.status ?? null,
       dbAwayScore: db?.awayScore ?? null,
       dbHomeScore: db?.homeScore ?? null,
       action: 'pending',
+      orientationReconciliation: n.orientationReconciliation,
     };
 
     if (!db) {
@@ -711,7 +820,10 @@ export function planScoreUpdates(options: {
       dbOnlyGames,
       unresolvedTeams: options.unresolvedTeams,
       duplicateGames: options.duplicateGames,
+      orientationReconciled: orientationReconciliation.filter((d) => d.applied)
+        .length,
     },
+    orientationReconciliation,
     games,
     plannedMutations,
   };
