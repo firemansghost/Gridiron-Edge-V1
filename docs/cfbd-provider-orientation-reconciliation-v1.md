@@ -44,7 +44,7 @@ Before ID-set compare, approved provider events rewrite the normalized row to th
 
 ## Scores behavior
 
-Canonical `Game.homeScore` / `Game.awayScore` are filled by **team-identity mapping** from provider points (incident: UCLA home **21** / Indiana away **31**). Provider `homePoints`/`awayPoints` are retained as raw audit fields. Applied remap refuses double-transpose (copying flipped provider slots into canonical home/away). PREVIEW planning, transactional COMMIT, and post-write verification all re-check orientation identity so a failed mapping cannot fall through to ordinary ingestion.
+Canonical `Game.homeScore` / `Game.awayScore` are filled by **team-identity mapping** from provider points (incident: UCLA home **21** / Indiana away **31**). Provider `homePoints`/`awayPoints` are retained as raw audit fields. Applied remap refuses double-transpose by validating **score-to-team associations** (not mere numerical equality vs raw provider home/away slots), so equal-score games cannot false-positive. Conflicting provider `startDate` vs `start_date` values are rejected (no silent field preference). Score-path DB reads select `date` / `venue` / `neutralSite`; PREVIEW planning, COMMIT plan, txn revalidation, and post-write reuse `validateExistingCanonicalGame` and fail closed with **zero mutation callbacks** on drift.
 
 ## CI enforcement (outside frozen 615/627)
 
@@ -52,7 +52,9 @@ The suite `apps/jobs/__tests__/cfbd-provider-orientation-reconciliation-v1.test.
 
 Mandatory PR check: `.github/workflows/test-cfbd-provider-orientation-reconciliation-v1.yml`  
 Job: `cfbd-provider-orientation-reconciliation-v1`  
-Runs on `pull_request` to `main` when orientation contract/lib/consumers/tests/workflow paths change (and via `workflow_dispatch`).
+Runs on `pull_request` to `main` when orientation contract/lib/consumers/tests/workflow paths change (including `apps/jobs/write-cfbd-scores-2026.ts`) and via `workflow_dispatch`.
+
+**Merge-required status (report only; branch protection not modified):** On PR #305 tip, GraphQL `CheckRun.isRequired(pullRequestId=…)` returned **`false`** for `cfbd-provider-orientation-reconciliation-v1` (same result for `integrated-regression` / `validate-schema` on that merged PR). Branch-protection REST returned **403** to the worker token; repository rulesets list was empty. Treat the workflow as a required path-filter CI surface; a human must confirm whether to add it to branch-protection required checks.
 
 ## Consumers
 

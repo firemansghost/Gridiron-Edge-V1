@@ -18,6 +18,18 @@ import {
 } from '../lib/cfbd-scores-2026';
 import type { CfbdProviderGame, TeamLookup, TeamRecord } from '../src/preseason/cfbd-schedule-ingest';
 
+function dbScore(
+  overrides: Omit<DbScoreGameRow, 'date' | 'venue' | 'neutralSite'> &
+    Partial<Pick<DbScoreGameRow, 'date' | 'venue' | 'neutralSite'>>
+): DbScoreGameRow {
+  return {
+    date: new Date('2026-09-01T16:00:00.000Z'),
+    venue: 'Test Stadium',
+    neutralSite: false,
+    ...overrides,
+  };
+}
+
 function fakeLookup(teams: TeamRecord[]): TeamLookup {
   return {
     async findById(id: string) {
@@ -411,16 +423,21 @@ describe('2C-2J-6B identity + week1 + planning', () => {
         awayPoints: null,
       })
     );
-    const dbGames: DbScoreGameRow[] = normalized.map((n) => ({
-      id: n.gameId,
-      season: 2026,
-      week: 1,
-      homeTeamId: n.homeTeamId,
-      awayTeamId: n.awayTeamId,
-      status: 'scheduled',
-      homeScore: null,
-      awayScore: null,
-    }));
+    const dbGames: DbScoreGameRow[] = normalized.map((n) =>
+      dbScore({
+        id: n.gameId,
+        season: 2026,
+        week: 1,
+        homeTeamId: n.homeTeamId,
+        awayTeamId: n.awayTeamId,
+        status: 'scheduled',
+        homeScore: null,
+        awayScore: null,
+        date: new Date('2026-09-01T16:00:00.000Z'),
+        venue: 'Test Stadium',
+        neutralSite: false,
+      })
+    );
     const plan50 = planScoreUpdates({
       season: 2026,
       week: 1,
@@ -463,6 +480,9 @@ describe('2C-2J-6B identity + week1 + planning', () => {
         status: 'scheduled',
         homeScore: null,
         awayScore: null,
+        date: new Date('2026-09-01T16:00:00.000Z'),
+        venue: 'Test Stadium',
+        neutralSite: false,
       },
     ];
     const plan51 = planScoreUpdates({
@@ -520,6 +540,9 @@ describe('2C-2J-6B identity + week1 + planning', () => {
         status: 'scheduled',
         homeScore: null,
         awayScore: null,
+        date: new Date('2026-09-01T16:00:00.000Z'),
+        venue: 'Test Stadium',
+        neutralSite: false,
       },
       { ...base, completed: false, homePoints: null, awayPoints: null }
     );
@@ -535,6 +558,9 @@ describe('2C-2J-6B identity + week1 + planning', () => {
       status: 'scheduled',
       homeScore: null,
       awayScore: null,
+      date: new Date('2026-09-01T16:00:00.000Z'),
+      venue: 'Test Stadium',
+      neutralSite: false,
     });
     expect(update.games[0].action).toBe('update_to_final');
     expect(update.plannedMutations).toHaveLength(1);
@@ -548,6 +574,9 @@ describe('2C-2J-6B identity + week1 + planning', () => {
       status: 'in_progress',
       homeScore: null,
       awayScore: null,
+      date: new Date('2026-09-01T16:00:00.000Z'),
+      venue: 'Test Stadium',
+      neutralSite: false,
     });
     expect(inProgress.games[0].action).toBe('update_to_final');
 
@@ -560,6 +589,9 @@ describe('2C-2J-6B identity + week1 + planning', () => {
       status: 'in_progress',
       homeScore: 28,
       awayScore: 21,
+      date: new Date('2026-09-01T16:00:00.000Z'),
+      venue: 'Test Stadium',
+      neutralSite: false,
     });
     expect(finalizeExisting.games[0].action).toBe('finalize_existing_scores');
 
@@ -572,6 +604,9 @@ describe('2C-2J-6B identity + week1 + planning', () => {
       status: 'final',
       homeScore: 28,
       awayScore: 21,
+      date: new Date('2026-09-01T16:00:00.000Z'),
+      venue: 'Test Stadium',
+      neutralSite: false,
     });
     expect(already.games[0].action).toBe('already_final_same');
     expect(already.plannedMutations).toHaveLength(0);
@@ -586,6 +621,9 @@ describe('2C-2J-6B identity + week1 + planning', () => {
       status: 'final',
       homeScore: 35,
       awayScore: 21,
+      date: new Date('2026-09-01T16:00:00.000Z'),
+      venue: 'Test Stadium',
+      neutralSite: false,
     });
     expect(conflict.writeSafe).toBe(false);
     expect(conflict.games[0].action).toBe('conflict');
@@ -599,6 +637,9 @@ describe('2C-2J-6B identity + week1 + planning', () => {
       status: 'final',
       homeScore: null,
       awayScore: 21,
+      date: new Date('2026-09-01T16:00:00.000Z'),
+      venue: 'Test Stadium',
+      neutralSite: false,
     });
     expect(invalidFinal.writeSafe).toBe(false);
 
@@ -612,6 +653,9 @@ describe('2C-2J-6B identity + week1 + planning', () => {
         status: 'scheduled',
         homeScore: null,
         awayScore: null,
+        date: new Date('2026-09-01T16:00:00.000Z'),
+        venue: 'Test Stadium',
+        neutralSite: false,
       },
       { ...base, homePoints: null, awayPoints: null }
     );
@@ -626,6 +670,9 @@ describe('2C-2J-6B identity + week1 + planning', () => {
       status: 'scheduled',
       homeScore: 7,
       awayScore: null,
+      date: new Date('2026-09-01T16:00:00.000Z'),
+      venue: 'Test Stadium',
+      neutralSite: false,
     });
     expect(partial.writeSafe).toBe(false);
   });
@@ -675,6 +722,9 @@ describe('2C-2J-6B identity + week1 + planning', () => {
           status: 'scheduled',
           homeScore: null,
           awayScore: null,
+          date: new Date('2026-09-01T16:00:00.000Z'),
+          venue: 'Test Stadium',
+          neutralSite: false,
         },
       ],
       providerRows: 0,
@@ -725,6 +775,9 @@ describe('2C-2J-6B identity + week1 + planning', () => {
           status: 'scheduled',
           homeScore: null,
           awayScore: null,
+          date: new Date('2026-09-01T16:00:00.000Z'),
+          venue: 'Test Stadium',
+          neutralSite: false,
         },
       ],
     });
@@ -743,6 +796,9 @@ describe('2C-2J-6B identity + week1 + planning', () => {
           status: 'scheduled',
           homeScore: null,
           awayScore: null,
+          date: new Date('2026-09-01T16:00:00.000Z'),
+          venue: 'Test Stadium',
+          neutralSite: false,
         },
       ],
     });
@@ -761,6 +817,9 @@ describe('2C-2J-6B identity + week1 + planning', () => {
           status: 'scheduled',
           homeScore: null,
           awayScore: null,
+          date: new Date('2026-09-01T16:00:00.000Z'),
+          venue: 'Test Stadium',
+          neutralSite: false,
         },
       ],
     });
@@ -779,6 +838,9 @@ describe('2C-2J-6B identity + week1 + planning', () => {
           status: 'postponed',
           homeScore: null,
           awayScore: null,
+          date: new Date('2026-09-01T16:00:00.000Z'),
+          venue: 'Test Stadium',
+          neutralSite: false,
         },
       ],
     });
@@ -797,6 +859,9 @@ describe('2C-2J-6B identity + week1 + planning', () => {
           status: 'scheduled',
           homeScore: null,
           awayScore: null,
+          date: new Date('2026-09-01T16:00:00.000Z'),
+          venue: 'Test Stadium',
+          neutralSite: false,
         },
       ],
     });
@@ -843,6 +908,9 @@ describe('2C-2J-6B transaction + verification', () => {
       status: 'scheduled',
       homeScore: null,
       awayScore: null,
+      date: new Date('2026-09-01T16:00:00.000Z'),
+      venue: 'Test Stadium',
+      neutralSite: false,
     },
     {
       id: 'g2',
@@ -853,6 +921,9 @@ describe('2C-2J-6B transaction + verification', () => {
       status: 'scheduled',
       homeScore: null,
       awayScore: null,
+      date: new Date('2026-09-01T16:00:00.000Z'),
+      venue: 'Test Stadium',
+      neutralSite: false,
     },
   ];
 
@@ -941,6 +1012,9 @@ describe('2C-2J-6B transaction + verification', () => {
         status: 'final',
         homeScore: 10,
         awayScore: 7,
+        date: new Date('2026-09-01T16:00:00.000Z'),
+        venue: 'Test Stadium',
+        neutralSite: false,
       },
       baseDb[1],
     ];
@@ -964,6 +1038,9 @@ describe('2C-2J-6B transaction + verification', () => {
           status: 'final',
           homeScore: 11,
           awayScore: 7,
+          date: new Date('2026-09-01T16:00:00.000Z'),
+          venue: 'Test Stadium',
+          neutralSite: false,
         },
         baseDb[1],
       ],
@@ -984,6 +1061,9 @@ describe('2C-2J-6B transaction + verification', () => {
           status: 'final',
           homeScore: 10,
           awayScore: 7,
+          date: new Date('2026-09-01T16:00:00.000Z'),
+          venue: 'Test Stadium',
+          neutralSite: false,
         },
         {
           id: 'g2',
@@ -994,6 +1074,9 @@ describe('2C-2J-6B transaction + verification', () => {
           status: 'final',
           homeScore: 1,
           awayScore: 0,
+          date: new Date('2026-09-01T16:00:00.000Z'),
+          venue: 'Test Stadium',
+          neutralSite: false,
         },
       ],
     });
@@ -1015,6 +1098,9 @@ describe('2C-2J-6B transaction + verification', () => {
           status: 'final',
           homeScore: 10,
           awayScore: 7,
+          date: new Date('2026-09-01T16:00:00.000Z'),
+          venue: 'Test Stadium',
+          neutralSite: false,
         },
       ],
     });
@@ -1036,6 +1122,9 @@ describe('2C-2J-6B transaction + verification', () => {
           status: 'final',
           homeScore: 10,
           awayScore: 7,
+          date: new Date('2026-09-01T16:00:00.000Z'),
+          venue: 'Test Stadium',
+          neutralSite: false,
         },
         baseDb[1],
       ],
@@ -1102,6 +1191,9 @@ describe('2C-2J-6B transaction + verification', () => {
         status: 'scheduled',
         homeScore: null,
         awayScore: null,
+        date: new Date('2026-09-01T16:00:00.000Z'),
+        venue: 'Test Stadium',
+        neutralSite: false,
       },
       {
         id: 'g2',
@@ -1112,6 +1204,9 @@ describe('2C-2J-6B transaction + verification', () => {
         status: 'scheduled',
         homeScore: null,
         awayScore: null,
+        date: new Date('2026-09-01T16:00:00.000Z'),
+        venue: 'Test Stadium',
+        neutralSite: false,
       },
     ];
     const plan = planScoreUpdates({

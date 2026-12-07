@@ -59,6 +59,20 @@ function writeReport(
   console.log(`report=${reportPath}`);
 }
 
+const SCORE_GAME_SELECT = {
+  id: true,
+  season: true,
+  week: true,
+  homeTeamId: true,
+  awayTeamId: true,
+  status: true,
+  homeScore: true,
+  awayScore: true,
+  date: true,
+  venue: true,
+  neutralSite: true,
+} as const;
+
 function mapDbRows(
   rows: Array<{
     id: string;
@@ -69,6 +83,9 @@ function mapDbRows(
     status: string;
     homeScore: number | null;
     awayScore: number | null;
+    date: Date;
+    venue: string | null;
+    neutralSite: boolean | null;
   }>
 ): DbScoreGameRow[] {
   return rows.map((r) => ({
@@ -80,6 +97,9 @@ function mapDbRows(
     status: r.status,
     homeScore: r.homeScore,
     awayScore: r.awayScore,
+    date: r.date,
+    venue: r.venue,
+    neutralSite: r.neutralSite,
   }));
 }
 
@@ -136,16 +156,7 @@ async function main(): Promise<void> {
     const dbRows = mapDbRows(
       await prisma.game.findMany({
         where: { season: args.season, week: args.week },
-        select: {
-          id: true,
-          season: true,
-          week: true,
-          homeTeamId: true,
-          awayTeamId: true,
-          status: true,
-          homeScore: true,
-          awayScore: true,
-        },
+        select: SCORE_GAME_SELECT,
       })
     );
 
@@ -223,16 +234,7 @@ async function main(): Promise<void> {
               mapDbRows(
                 await tx.game.findMany({
                   where: { season: args.season, week: args.week },
-                  select: {
-                    id: true,
-                    season: true,
-                    week: true,
-                    homeTeamId: true,
-                    awayTeamId: true,
-                    status: true,
-                    homeScore: true,
-                    awayScore: true,
-                  },
+                  select: SCORE_GAME_SELECT,
                 })
               ),
             updateGameScores: async (row) => {
@@ -273,16 +275,7 @@ async function main(): Promise<void> {
     const afterRows = mapDbRows(
       await prisma.game.findMany({
         where: { season: args.season, week: args.week },
-        select: {
-          id: true,
-          season: true,
-          week: true,
-          homeTeamId: true,
-          awayTeamId: true,
-          status: true,
-          homeScore: true,
-          awayScore: true,
-        },
+        select: SCORE_GAME_SELECT,
       })
     );
 

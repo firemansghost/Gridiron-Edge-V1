@@ -445,13 +445,14 @@ function evidenceFailures(options: {
   const eventId = providerEventId(providerGame);
   const seasonType = providerSeasonType(providerGame);
   const neutral = providerNeutralSite(providerGame);
-  const kickoffRaw =
-    typeof providerGame.startDate === 'string'
-      ? providerGame.startDate
-      : typeof providerGame.start_date === 'string'
-        ? providerGame.start_date
-        : null;
-  const kickoff = parseKickoffExplicit(kickoffRaw);
+  const kickoffField = resolveProviderKickoffRaw(providerGame);
+  const kickoff = kickoffField.ok
+    ? parseKickoffExplicit(kickoffField.raw)
+    : ({
+        ok: false as const,
+        raw: '',
+        reason: kickoffField.ok === false ? kickoffField.reason : 'provider kickoff missing',
+      });
   const venue = asString(providerGame.venue);
 
   if (entry.provider !== 'cfbd') {
@@ -646,7 +647,38 @@ function mapScoresByTeamIdentity(options: {
   };
 }
 
-function assertNoDoubleTranspose(options: {
+/**
+ * Resolve provider kickoff raw string. Rejects conflicting startDate/start_date
+ * values (never silently prefer one field).
+ */
+export function resolveProviderKickoffRaw(
+  providerGame: CfbdProviderGame
+): { ok: true; raw: string } | { ok: false; reason: string } {
+  const camel =
+    typeof providerGame.startDate === 'string' ? providerGame.startDate.trim() : '';
+  const snake =
+    typeof providerGame.start_date === 'string'
+      ? providerGame.start_date.trim()
+      : '';
+  const camelPresent = camel.length > 0;
+  const snakePresent = snake.length > 0;
+  if (camelPresent && snakePresent && camel !== snake) {
+    return {
+      ok: false,
+      reason: `conflicting provider kickoff fields startDate=${camel} start_date=${snake}`,
+    };
+  }
+  if (camelPresent) return { ok: true, raw: camel };
+  if (snakePresent) return { ok: true, raw: snake };
+  return { ok: false, reason: 'provider kickoff missing' };
+}
+
+/**
+ * Guard remapped scores by exact team→score association (not mere numerical
+ * equality vs provider home/away slots). Equal scores (e.g. 21–21) must still
+ * validate by team identity and must not false-positive as double-transpose.
+ */
+export function assertNoDoubleTranspose(options: {
   entry: OrientationReconciliationEntry;
   applied: boolean;
   providerHomeTeamId: string;
@@ -656,7 +688,6 @@ function assertNoDoubleTranspose(options: {
   canonicalHomePoints: number | null;
   canonicalAwayPoints: number | null;
 }): string | null {
-  if (!options.applied) return null;
   if (
     options.providerHomePoints === null ||
     options.providerAwayPoints === null ||
@@ -665,23 +696,37 @@ function assertNoDoubleTranspose(options: {
   ) {
     return null;
   }
-  // Applied remap must not leave scores in provider home/away slots.
-  if (
-    options.canonicalHomePoints === options.providerHomePoints &&
-    options.canonicalAwayPoints === options.providerAwayPoints &&
-    (options.providerHomeTeamId !== options.entry.canonicalHomeTeamId ||
-      options.providerAwayTeamId !== options.entry.canonicalAwayTeamId)
-  ) {
-    return `orientation mapping ${options.entry.id} refused double-transpose/no-op score copy under flipped provider orientation`;
+
+  const byTeam = new Map<string, number>([
+    [options.providerHomeTeamId, options.providerHomePoints],
+    [options.providerAwayTeamId, options.providerAwayPoints],
+  ]);
+  const expectedHome = byTeam.get(options.entry.canonicalHomeTeamId);
+  const expectedAway = byTeam.get(options.entry.canonicalAwayTeamId);
+  if (expectedHome === undefined || expectedAway === undefined) {
+    return `orientation mapping ${options.entry.id} missing team→score association for canonical pair`;
   }
-  // Expected team-identity mapping for known snapshots when present.
-  const expectedHome =
+  if (
+    options.canonicalHomePoints !== expectedHome ||
+    options.canonicalAwayPoints !== expectedAway
+  ) {
+    return (
+      `orientation mapping ${options.entry.id} score-to-team association mismatch: ` +
+      `expected ${options.entry.canonicalAwayTeamId}=${expectedAway} @ ${options.entry.canonicalHomeTeamId}=${expectedHome} ` +
+      `got away=${options.canonicalAwayPoints} home=${options.canonicalHomePoints}`
+    );
+  }
+
+  if (!options.applied) return null;
+
+  // Snapshot contract (when present) must agree with team-identity mapping.
+  const snapHome =
     options.entry.observedFlippedProviderOrientation.canonicalHomeScore ?? null;
-  const expectedAway =
+  const snapAway =
     options.entry.observedFlippedProviderOrientation.canonicalAwayScore ?? null;
   if (
-    expectedHome !== null &&
-    expectedAway !== null &&
+    snapHome !== null &&
+    snapAway !== null &&
     options.providerHomeTeamId ===
       options.entry.observedFlippedProviderOrientation.homeTeamId &&
     options.providerAwayTeamId ===
@@ -692,10 +737,10 @@ function assertNoDoubleTranspose(options: {
     options.providerAwayPoints ===
       (options.entry.observedFlippedProviderOrientation.providerAwayPoints ??
         null) &&
-    (options.canonicalHomePoints !== expectedHome ||
-      options.canonicalAwayPoints !== expectedAway)
+    (options.canonicalHomePoints !== snapHome ||
+      options.canonicalAwayPoints !== snapAway)
   ) {
-    return `orientation mapping ${options.entry.id} score identity mismatch: expected home=${expectedHome} away=${expectedAway} got home=${options.canonicalHomePoints} away=${options.canonicalAwayPoints}`;
+    return `orientation mapping ${options.entry.id} score identity mismatch vs contract snapshot: expected home=${snapHome} away=${snapAway} got home=${options.canonicalHomePoints} away=${options.canonicalAwayPoints}`;
   }
   return null;
 }
@@ -793,7 +838,7 @@ export function projectScoreOrientation(options: {
   };
 }
 
-function validateExistingCanonicalGame(
+export function validateExistingCanonicalGame(
   entry: OrientationReconciliationEntry,
   existing: ExistingCanonicalGameRow
 ): string[] {

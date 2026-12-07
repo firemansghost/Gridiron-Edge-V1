@@ -11,6 +11,7 @@ on:
     paths:
       - 'apps/jobs/lib/cfbd-provider-orientation-reconciliation-v1.ts'
       - 'apps/jobs/lib/cfbd-scores-2026.ts'
+      - 'apps/jobs/write-cfbd-scores-2026.ts'
       - 'apps/jobs/src/preseason/cfbd-schedule-rollover-2026.ts'
       - 'apps/jobs/src/preseason/cfbd-schedule-ingest.ts'
       - 'apps/jobs/__tests__/cfbd-provider-orientation-reconciliation-v1.test.ts'
