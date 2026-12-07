@@ -1,7 +1,7 @@
 # Isolated exact-binary float8 verify — development receipt
 
 **Branch:** `cursor/shadow-float8-binary-verify-7899`  
-**Status:** **DO NOT MERGE TO MAIN / PROD until after championship weekend (first kickoff 2026-12-04 17:00 CT).**  
+**Status:** **DRAFT — requalified against main `0fa44f26…` (2026-12-07). STOP before merge; separate coordinator ACCEPT required.**  
 **Does not authorize:** production deploy, tolerance widen, cohort mutate/recapture, W10 disposition edits.
 
 ## What changed
@@ -20,11 +20,18 @@ npx jest apps/jobs/__tests__/shadow-model-exact-json-persistence.test.ts
 # 7 passed — allowlist, null/±0/nonfinite, hex match/mismatch, int/hash exact, rollback error shape
 ```
 
-Prisma/PG integration rollback demo remains the existing loopback fixture
-`apps/jobs/integration/shadow-model-exact-json.integration.ts` (`fault-scalar-*` trigger →
-`stored_planned_field_mismatch` → absent run+predictions). Requires
-`SHADOW_INTEGRITY_FIXTURE_URL`; not re-run in this cloud agent (no local fixture DB). Binary
-verify still throws the same error class on float mismatch, so the rollback contract holds.
+Prisma/PG integration (loopback `gridiron_integrity_fixture` only) re-run 2026-12-07:
+
+```
+npx prisma db push --schema=prisma/schema.prisma --skip-generate
+npx tsx apps/jobs/integration/shadow-model-exact-json.integration.ts
+# fixtureOnly=true; rowsTested=6; scalar/payload/provenance/manifest corruption → atomic rollback
+# Planned JS Number bits vs encode(float8send(...),'hex'): 36/36 match (incl. nulls)
+```
+
+Uses Prisma 6.17.0 + PostgreSQL 16.15. Binary verify still throws
+`stored_planned_field_mismatch` on float mismatch (`fault-scalar-*`), so the rollback
+contract holds. No production DB writes.
 
 ## SELECT-only W14 scalar evidence (prod read, no writes)
 
@@ -46,4 +53,6 @@ Disposition file and cohorts untouched. No SQL writes.
 
 ## Merge gate
 
-Independent ACCEPT of this implementation PR required **and** championship weekend complete before merge. #293 docs merge does **not** authorize this production cutover.
+Championship freeze cleared by post-W14 transition auth §4. Independent coordinator
+ACCEPT of the final PR head is still required before merge. This receipt does **not**
+authorize merge or production cutover.
