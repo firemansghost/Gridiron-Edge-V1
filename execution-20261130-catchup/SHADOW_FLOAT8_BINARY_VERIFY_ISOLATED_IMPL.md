@@ -1,7 +1,7 @@
 # Isolated exact-binary float8 verify — development receipt
 
 **Branch:** `cursor/shadow-float8-binary-verify-7899`  
-**Status:** **DRAFT — requalified against main `0fa44f26…` (2026-12-07). STOP before merge; separate coordinator ACCEPT required.**  
+**Status:** **DRAFT — conditional ACCEPT gaps closed against main `0fa44f26…` (2026-12-07). STOP before merge; separate merge ACCEPT required.**  
 **Does not authorize:** production deploy, tolerance widen, cohort mutate/recapture, W10 disposition edits.
 
 ## What changed
@@ -12,26 +12,26 @@
 - Verify reads `encode(float8send(col),'hex')` and compares to `Buffer.writeDoubleBE(planned)` hex
 - Non-float fields: exact `Object.is` / `canonicalJsonString` (no ε)
 - `float8RoundTripEqual` in this module is now exact-only deprecated shim (team-game-stats 16× gate untouched)
+- **Signed-zero policy:** fail-closed reject `Object.is(v,-0)` before INSERT (`planned_float8_signed_zero_unsupported`) — `JSON.stringify`/`jsonb_populate_recordset` cannot preserve −0 bits; no silent normalize
+- Nonfinite planned floats rejected before INSERT (`planned_float8_nonfinite`) — transport would otherwise emit JSON null
+- `assertPlannedFloat8Hex` distinguishes missing/undefined stored hex from SQL NULL (`stored_planned_float8_missing_evidence`)
 
 ## Tests run
 
 ```
-npx jest apps/jobs/__tests__/shadow-model-exact-json-persistence.test.ts
-# 7 passed — allowlist, null/±0/nonfinite, hex match/mismatch, int/hash exact, rollback error shape
+npx jest apps/jobs/__tests__/shadow-model-exact-json-persistence.test.ts --runInBand
+# 9 passed — allowlist, null/±0/ULP, missing evidence, transport reject, int/hash exact
 ```
 
-Prisma/PG integration (loopback `gridiron_integrity_fixture` only) re-run 2026-12-07:
+Prisma/PG integration via `createPrismaPersistence` txn (loopback only):
 
 ```
-npx prisma db push --schema=prisma/schema.prisma --skip-generate
 npx tsx apps/jobs/integration/shadow-model-exact-json.integration.ts
-# fixtureOnly=true; rowsTested=6; scalar/payload/provenance/manifest corruption → atomic rollback
-# Planned JS Number bits vs encode(float8send(...),'hex'): 36/36 match (incl. nulls)
+# exact float8 bits; +0/NULL/W14 boundaries; −0 + nonfinite fail-closed rollback;
+# scalar + 1-ULP + payload/provenance/manifest rollback; zero official-card rows
 ```
 
-Uses Prisma 6.17.0 + PostgreSQL 16.15. Binary verify still throws
-`stored_planned_field_mismatch` on float mismatch (`fault-scalar-*`), so the rollback
-contract holds. No production DB writes.
+CI workflow `check-shadow-model-exact-json.yml` now runs both `unit` and `isolated-postgres` jobs.
 
 ## SELECT-only W14 scalar evidence (prod read, no writes)
 

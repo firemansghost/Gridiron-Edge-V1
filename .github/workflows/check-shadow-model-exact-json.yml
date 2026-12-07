@@ -4,12 +4,25 @@ on:
     paths:
       - 'apps/jobs/capture-shadow-model-predictions-2026.ts'
       - 'apps/jobs/src/shadow-model-exact-json-persistence.ts'
+      - 'apps/jobs/__tests__/shadow-model-exact-json-persistence.test.ts'
       - 'apps/jobs/integration/**'
       - '.github/workflows/check-shadow-model-exact-json.yml'
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
+  unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '20'
+          cache: npm
+      - run: npm ci
+      - name: Float8 binary verify unit tests
+        run: npx jest apps/jobs/__tests__/shadow-model-exact-json-persistence.test.ts --runInBand
   isolated-postgres:
     runs-on: ubuntu-latest
     timeout-minutes: 10

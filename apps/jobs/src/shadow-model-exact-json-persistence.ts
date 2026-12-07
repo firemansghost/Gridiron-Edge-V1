@@ -59,9 +59,43 @@ export async function insertExactShadowRun(db: Db, run: PlannedShadowModelCaptur
   if (count !== 1) throw new Error('exact_run_insert_count_mismatch');
 }
 
+/**
+ * Signed-zero / nonfinite transport policy for approved float8 columns.
+ *
+ * The insert path serializes planned rows with JSON.stringify then
+ * jsonb_populate_recordset. That transport cannot preserve IEEE-754 −0
+ * (JSON.stringify(-0) emits 0) and turns NaN/±Infinity into JSON null.
+ * Silent normalization is forbidden: reject before INSERT so the surrounding
+ * capture transaction rolls back. +0 and finite non-zero values are allowed.
+ */
+export function assertPlannedFloat8Transportable(
+  planned: object,
+  keys: readonly PredictionFloat8Key[] = PREDICTION_FLOAT8_KEYS
+): void {
+  for (const key of keys) {
+    const value = (planned as Record<string, unknown>)[key];
+    if (value === undefined) {
+      throw new Error(`planned_float8_missing:${key}`);
+    }
+    if (value === null) continue;
+    if (typeof value !== 'number') {
+      throw new Error(`planned_float8_type:${key}`);
+    }
+    if (!Number.isFinite(value)) {
+      throw new Error(`planned_float8_nonfinite:${key}`);
+    }
+    if (Object.is(value, -0)) {
+      throw new Error(`planned_float8_signed_zero_unsupported:${key}`);
+    }
+  }
+}
+
 export async function insertExactShadowPredictions(db: Db, rows: PlannedShadowModelPrediction[]): Promise<number> {
-  for (const row of rows) if (sha256CanonicalJson(row.inputPayload) !== row.inputHash)
-    throw new Error(`planned_input_hash_mismatch:${row.id}`);
+  for (const row of rows) {
+    if (sha256CanonicalJson(row.inputPayload) !== row.inputHash)
+      throw new Error(`planned_input_hash_mismatch:${row.id}`);
+    assertPlannedFloat8Transportable(row);
+  }
   return insertRows(db, 'shadow_model_predictions', rows, PREDICTION_KEYS);
 }
 
@@ -122,13 +156,18 @@ export function float8SendHexFromNumber(value: number): string {
   return buf.toString('hex');
 }
 
-/** Null-safe planned↔stored float8 hex equality. Non-finite planned values never match. */
+/**
+ * Null-safe planned↔stored float8 hex equality.
+ * Callers must distinguish missing evidence before treating storedHex as null.
+ * Non-finite planned values never match. ±0 are bit-distinct.
+ */
 export function float8SendHexEqual(
   planned: number | null | undefined,
   storedHex: string | null | undefined
 ): boolean {
-  if (planned == null) return storedHex == null;
-  if (storedHex == null) return false;
+  if (planned === undefined) return false;
+  if (planned === null) return storedHex === null;
+  if (storedHex === null || storedHex === undefined) return false;
   if (!Number.isFinite(planned)) return false;
   if (!/^[0-9a-f]{16}$/.test(storedHex)) return false;
   return float8SendHexFromNumber(planned) === storedHex;
@@ -141,14 +180,21 @@ export function assertPlannedFloat8Hex(
 ): void {
   for (const key of keys) {
     const plannedValue = (planned as Record<string, unknown>)[key];
-    const storedHex = storedHexByKey[key];
     if (plannedValue === undefined) {
       throw new Error(`stored_planned_float8_missing_planned:${key}`);
     }
     if (plannedValue !== null && typeof plannedValue !== 'number') {
       throw new Error(`stored_planned_float8_type:${key}`);
     }
-    if (!float8SendHexEqual(plannedValue as number | null, storedHex ?? null)) {
+    // Missing/undefined evidence ≠ SQL NULL. Fail closed even when planned is null.
+    if (!Object.prototype.hasOwnProperty.call(storedHexByKey, key)) {
+      throw new Error(`stored_planned_float8_missing_evidence:${key}`);
+    }
+    const storedHex = storedHexByKey[key];
+    if (storedHex === undefined) {
+      throw new Error(`stored_planned_float8_missing_evidence:${key}`);
+    }
+    if (!float8SendHexEqual(plannedValue as number | null, storedHex)) {
       throw new Error(`stored_planned_field_mismatch:${key}`);
     }
   }
